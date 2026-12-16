@@ -74,11 +74,13 @@ class HomeScreen(
     private var backAction: (() -> Boolean)? = null
     private var pushToken: String? = null
     private var registeredPushSettings: String? = null
+    private var activeProfileScreen: ProfileScreen? = null
 
     /** Builds and returns this component's Android view hierarchy. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         activeSellScreen?.onActivityResult(requestCode, resultCode, data)
         chatScreen?.onActivityResult(requestCode, resultCode, data)
+        activeProfileScreen?.onActivityResult(requestCode, resultCode, data)
     }
 
     fun createView(savedInstanceState: Bundle?): View {
@@ -91,6 +93,7 @@ class HomeScreen(
         val navigationBarHeightDp = if (compact) 82 else 100
         val mapControls = mutableListOf<View>()
         val profileScreen = ProfileScreen(activity, currentUser, onSignOut)
+        activeProfileScreen = profileScreen
         val profileView = profileScreen.createView(navigationBarHeightDp).apply {
             visibility = View.GONE
         }

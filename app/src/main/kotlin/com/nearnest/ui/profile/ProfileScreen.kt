@@ -5,7 +5,10 @@ package com.nearnest.ui.profile
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -14,6 +17,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -27,87 +31,398 @@ class ProfileScreen(
     private val currentUser: ApiUser,
     private val onSignOut: () -> Unit
 ) {
-    private lateinit var emailText: TextView
+    private var avatarView: ImageView? = null
+
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != REQUEST_PROFILE_PHOTO || resultCode != Activity.RESULT_OK) return
+        val uri = data?.data ?: return
+        runCatching {
+            activity.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.getSharedPreferences(PREFERENCES, Activity.MODE_PRIVATE)
+            .edit().putString(PROFILE_PHOTO_URI, uri.toString()).apply()
+        showProfilePhoto(uri)
+    }
+
+    private fun showProfilePhoto(uri: Uri) {
+        avatarView?.let { image ->
+            image.setImageURI(uri)
+            image.visibility = View.VISIBLE
+        }
+    }
 
     /** Builds and returns this component's Android view hierarchy. */
     fun createView(bottomBarHeightDp: Int): View {
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(26), dp(20), dp(bottomBarHeightDp + 24))
+            setPadding(0, 0, 0, dp(bottomBarHeightDp + 24))
+            setBackgroundColor(Color.rgb(239, 248, 241))
         }
 
-        content.addView(TextView(activity).apply {
-            text = "Profile"
-            textSize = 26f
-            setTextColor(Color.rgb(34, 50, 66))
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        }, LinearLayout.LayoutParams(-1, -2))
-
-        content.addView(accountCard(), cardLayout(top = 20))
-        content.addView(sectionCard(
-            title = "Location and privacy",
-            description = "Your device location helps find nearby listings. HereBuy uses it for search and does not save it as your profile location."
-        ).apply {
-            addView(actionButton("Manage location permission", onClick = {
-                val settingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.fromParts("package", activity.packageName, null)
+        content.addView(accountCard(), LinearLayout.LayoutParams(-1, dp(250)))
+        content.addView(profileStatsRow(), LinearLayout.LayoutParams(-1, dp(124)).apply {
+            leftMargin = dp(12)
+            rightMargin = dp(12)
+            topMargin = dp(8)
+        })
+        listOf(
+            Triple("My Listings", "Manage your products", "▣"),
+            Triple("My Transactions", "View purchases and sales history", "▤"),
+            Triple("Location & Privacy", "Manage location access and visibility", "⌖"),
+            Triple("Notifications", "Message, pickup and offer reminders", "♧"),
+            Triple("Account & Security", "Update your details and password", "◇"),
+            Triple("About HereBuy", "Neighbourhood listings, picked up locally.  Version ${BuildConfig.VERSION_NAME}", "ⓘ")
+        ).forEach { (title, description, icon) ->
+            content.addView(menuRow(icon, title, description) {
+                when (title) {
+                    "Location & Privacy" -> activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", activity.packageName, null)
+                    })
+                    else -> android.widget.Toast.makeText(activity, "$title will be available soon.", android.widget.Toast.LENGTH_SHORT).show()
                 }
-                activity.startActivity(settingsIntent)
-            }), LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(14) })
-        }, cardLayout(top = 14))
-
-        content.addView(sectionCard(
-            title = "About HereBuy",
-            description = "Neighbourhood listings, picked up locally.\nVersion ${BuildConfig.VERSION_NAME}"
-        ), cardLayout(top = 14))
-
-        content.addView(actionButton("Sign out", onSignOut, destructive = true),
-            LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(22) })
+            }, cardLayout(top = 8))
+        }
+        content.addView(actionButton("⇥   Sign Out", onSignOut, destructive = true),
+            LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(18) })
 
         return ScrollView(activity).apply {
             isFillViewport = true
-            setBackgroundColor(Color.rgb(247, 249, 251))
+            setBackgroundColor(Color.rgb(239, 248, 241))
             isVerticalScrollBarEnabled = false
             addView(content, FrameLayout.LayoutParams(-1, -2))
         }
     }
 
-    /** Reloads the current screen's remote or account data. */
-    fun refresh() {
-        if (!::emailText.isInitialized) return
-        val accountDetails = listOfNotNull(currentUser.email, currentUser.phoneNumber).joinToString("\n")
-        emailText.text = "${currentUser.username ?: currentUser.displayName}\n$accountDetails"
+    /** Refreshes profile data currently shown on screen. */
+    fun refresh() = Unit
+
+    private fun contactCard(): View = cardContainer().apply {
+        orientation = LinearLayout.HORIZONTAL
+        addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(activity).apply {
+                text = "✉   ${currentUser.email}"
+                textSize = 13f
+                setTextColor(Color.rgb(35, 48, 40))
+                maxLines = 1
+            })
+            addView(TextView(activity).apply {
+                text = "☎   Phone number"
+                textSize = 13f
+                setTextColor(Color.rgb(35, 48, 40))
+                setPadding(0, dp(10), 0, 0)
+            })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        View(activity).apply { setBackgroundColor(Color.rgb(225, 230, 226)) }
+            .also { addView(it, LinearLayout.LayoutParams(dp(1), dp(48))) }
+        addView(TextView(activity).apply {
+            text = "⌖   Location\\n      Edit"
+            textSize = 13f
+            setTextColor(Color.rgb(20, 105, 59))
+            setPadding(dp(12), 0, 0, 0)
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setOnClickListener {
+                activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", activity.packageName, null)
+                })
+            }
+        }, LinearLayout.LayoutParams(dp(142), dp(58)))
     }
 
-    /** Builds the account identity card shown on the profile screen. */
+    private fun menuRow(icon: String, title: String, description: String, onClick: () -> Unit): View =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.rgb(232, 235, 233))
+            }
+            elevation = dp(1).toFloat()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+            addView(TextView(activity).apply {
+                text = icon
+                textSize = 25f
+                setTextColor(Color.rgb(20, 122, 67))
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(239, 248, 241))
+                    cornerRadius = dp(12).toFloat()
+                }
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, dp(4), 0)
+                addView(TextView(activity).apply {
+                    text = title
+                    textSize = 15f
+                    setTextColor(Color.BLACK)
+                    typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                })
+                addView(TextView(activity).apply {
+                    text = description
+                    textSize = 12f
+                    setTextColor(Color.rgb(85, 91, 87))
+                    maxLines = 1
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(TextView(activity).apply {
+                text = "›"
+                textSize = 27f
+                setTextColor(Color.rgb(50, 55, 52))
+            })
+        }
+
+    /** Builds the profile header with a landscape, overlapping avatar, and picture picker. */
     private fun accountCard(): View {
-        val card = cardContainer()
-        val avatar = TextView(activity).apply {
-            text = "N"
-            textSize = 22f
+        val header = FrameLayout(activity)
+        header.addView(ProfileBannerView(activity), FrameLayout.LayoutParams(-1, dp(150)))
+        header.addView(TextView(activity).apply {
+            text = "Profile"
+            textSize = 26f
+            setTextColor(Color.rgb(24, 42, 31))
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            leftMargin = dp(22)
+            topMargin = dp(30)
+        })
+        header.addView(TextView(activity).apply {
+            text = "✎  Edit profile"
+            textSize = 13f
+            setTextColor(Color.rgb(20, 105, 59))
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(225, 255, 255, 255))
+                cornerRadius = dp(18).toFloat()
+            }
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Edit profile"
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            rightMargin = dp(18)
+            topMargin = dp(26)
+        })
+        val whiteBase = View(activity).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(239, 248, 241))
+                cornerRadii = floatArrayOf(dp(26).toFloat(), dp(26).toFloat(), dp(26).toFloat(), dp(26).toFloat(), 0f, 0f, 0f, 0f)
+            }
+        }
+        header.addView(whiteBase, FrameLayout.LayoutParams(-1, dp(126), Gravity.BOTTOM))
+
+        val avatarStack = FrameLayout(activity)
+        val avatarSize = dp(92)
+        avatarStack.addView(TextView(activity).apply {
+            text = currentUser.displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            textSize = 36f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.rgb(20, 122, 67))
+                setStroke(dp(4), Color.WHITE)
+            }
+        }, FrameLayout.LayoutParams(avatarSize, avatarSize, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        val photo = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+                setStroke(dp(4), Color.WHITE)
+            }
+            clipToOutline = true
+            visibility = View.GONE
+            contentDescription = "Profile picture"
+        }
+        avatarView = photo
+        avatarStack.addView(photo, FrameLayout.LayoutParams(avatarSize, avatarSize, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        avatarStack.addView(ImageView(activity).apply {
+            setImageResource(android.R.drawable.ic_menu_camera)
+            setColorFilter(Color.BLACK)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+                setStroke(dp(2), Color.rgb(20, 122, 67))
+            }
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            contentDescription = "Change profile picture"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                }
+                activity.startActivityForResult(picker, REQUEST_PROFILE_PHOTO)
+            }
+        }, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(56)
+            rightMargin = dp(2)
+        })
+        header.addView(avatarStack, FrameLayout.LayoutParams(dp(104), dp(94), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(77)
+        })
+        header.addView(TextView(activity).apply {
+            text = currentUser.displayName
+            textSize = 16f
+            setTextColor(Color.rgb(65, 75, 70))
+            gravity = Gravity.CENTER
+        }, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(176) })
+        header.addView(TextView(activity).apply {
+            text = "✓  Get verified"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(15), dp(7), dp(15), dp(7))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(Color.rgb(27, 137, 72))
+                cornerRadius = dp(22).toFloat()
+            }
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Get verified"
+            setOnClickListener {
+                android.widget.Toast.makeText(activity, "Verification will be available soon.", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(203)
+        })
+
+        activity.getSharedPreferences(PREFERENCES, Activity.MODE_PRIVATE)
+            .getString(PROFILE_PHOTO_URI, null)?.let { showProfilePhoto(Uri.parse(it)) }
+        return header
+    }
+
+    /** Shows profile summary metrics in four compact columns. */
+    private fun profileStatsRow(): View = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        setPadding(dp(6), dp(10), dp(6), dp(10))
+        background = GradientDrawable().apply {
+            setColor(Color.rgb(239, 248, 241))
+            cornerRadius = dp(18).toFloat()
+        }
+        val metrics = listOf(
+            Triple(MetricSymbolView.Kind.PURCHASES, "—", "Purchases"),
+            Triple(MetricSymbolView.Kind.SALES, "—", "Sales"),
+            Triple(MetricSymbolView.Kind.CONVERSATIONS, "—", "Conversations"),
+            Triple(MetricSymbolView.Kind.RATING, "—", "Seller rating")
+        )
+        metrics.forEach { (symbol, value, label) ->
+            addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                addView(MetricSymbolView(activity, symbol), LinearLayout.LayoutParams(dp(46), dp(46)))
+                addView(TextView(activity).apply {
+                    text = value
+                    textSize = 16f
+                    setTextColor(Color.rgb(29, 43, 34))
+                    typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+                addView(TextView(activity).apply {
+                    text = label
+                    textSize = 10f
+                    setTextColor(Color.rgb(75, 88, 79))
+                    gravity = Gravity.CENTER
+                    maxLines = 2
+                }, LinearLayout.LayoutParams(-1, -2))
+            }, LinearLayout.LayoutParams(0, -1, 1f))
+        }
+    }
+
+    /** Draws lightweight line icons for the profile metrics without adding image assets. */
+    private class MetricSymbolView(context: android.content.Context, private val kind: Kind) : View(context) {
+        enum class Kind { PURCHASES, SALES, CONVERSATIONS, RATING }
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(20, 122, 67)
+            style = Paint.Style.STROKE
+            strokeWidth = resources.displayMetrics.density * 2.8f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val scale = resources.displayMetrics.density
+            canvas.save()
+            canvas.scale(width / (24f * scale), height / (24f * scale))
+            when (kind) {
+                Kind.PURCHASES -> {
+                    canvas.drawRoundRect(4f, 8f, 20f, 21f, 2f, 2f, paint)
+                    canvas.drawArc(8f, 3f, 16f, 12f, 180f, 180f, false, paint)
+                    canvas.drawLine(12f, 12f, 12f, 17f, paint)
+                }
+                Kind.SALES -> {
+                    val awning = Path().apply {
+                        moveTo(3f, 9f); lineTo(5f, 4f); lineTo(19f, 4f); lineTo(21f, 9f)
+                        lineTo(19f, 12f); lineTo(16f, 10f); lineTo(13f, 12f); lineTo(10f, 10f)
+                        lineTo(7f, 12f); close()
+                    }
+                    canvas.drawPath(awning, paint)
+                    canvas.drawRect(5f, 12f, 19f, 21f, paint)
+                    canvas.drawRect(10f, 15f, 14f, 21f, paint)
+                }
+                Kind.CONVERSATIONS -> {
+                    val bubble = Path().apply {
+                        moveTo(4f, 4f); lineTo(20f, 4f); lineTo(20f, 17f); lineTo(12f, 17f)
+                        lineTo(7f, 21f); lineTo(7f, 17f); lineTo(4f, 17f); close()
+                    }
+                    canvas.drawPath(bubble, paint)
+                    canvas.drawLine(8f, 9f, 16f, 9f, paint)
+                    canvas.drawLine(8f, 13f, 14f, 13f, paint)
+                }
+                Kind.RATING -> {
+                    val star = Path()
+                    for (point in 0 until 10) {
+                        val angle = Math.PI * point / 5.0 - Math.PI / 2.0
+                        val radius = if (point % 2 == 0) 9.5f else 4.2f
+                        val x = 12f + (kotlin.math.cos(angle) * radius).toFloat()
+                        val y = 12f + (kotlin.math.sin(angle) * radius).toFloat()
+                        if (point == 0) star.moveTo(x, y) else star.lineTo(x, y)
+                    }
+                    star.close()
+                    canvas.drawPath(star, paint)
+                }
+            }
+            canvas.restore()
+        }
+    }
+
+    /** Draws a lightweight green landscape banner without adding image assets. */
+    private inner class ProfileBannerView(context: android.content.Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            paint.shader = android.graphics.LinearGradient(0f, 0f, 0f, h,
+                Color.rgb(227, 245, 230), Color.rgb(191, 228, 183), android.graphics.Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = null
+            paint.color = Color.rgb(172, 219, 160)
+            canvas.drawPath(Path().apply {
+                moveTo(0f, h * .66f); cubicTo(w * .2f, h * .48f, w * .32f, h * .82f, w * .52f, h * .61f)
+                cubicTo(w * .72f, h * .42f, w * .82f, h * .72f, w, h * .52f); lineTo(w, h); lineTo(0f, h); close()
+            }, paint)
+            paint.color = Color.rgb(137, 204, 128)
+            canvas.drawPath(Path().apply {
+                moveTo(0f, h * .79f); cubicTo(w * .24f, h * .62f, w * .4f, h * .88f, w * .62f, h * .73f)
+                cubicTo(w * .8f, h * .61f, w * .9f, h * .78f, w, h * .68f); lineTo(w, h); lineTo(0f, h); close()
+            }, paint)
+            paint.color = Color.rgb(64, 146, 71)
+            for (x in floatArrayOf(w * .07f, w * .13f, w * .82f, w * .91f)) {
+                canvas.drawRect(x - dp(1), h * .47f, x + dp(1), h * .68f, paint)
+                canvas.drawOval(x - dp(10), h * .42f, x + dp(10), h * .59f, paint)
             }
         }
-        card.addView(avatar, LinearLayout.LayoutParams(dp(54), dp(54)))
-        card.addView(TextView(activity).apply {
-            text = "HereBuy account"
-            textSize = 17f
-            setTextColor(Color.rgb(40, 52, 64))
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        emailText = TextView(activity).apply {
-            textSize = 14f
-            setTextColor(Color.rgb(95, 111, 126))
-            setPadding(0, dp(4), 0, 0)
-        }
-        card.addView(emailText, LinearLayout.LayoutParams(-1, -2))
-        refresh()
-        return card
     }
 
     /** Builds a profile information card with a title and description. */
@@ -162,4 +477,10 @@ class ProfileScreen(
 
     /** Converts a density-independent pixel value to screen pixels. */
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val REQUEST_PROFILE_PHOTO = 9_417
+        const val PREFERENCES = "herebuy_profile"
+        const val PROFILE_PHOTO_URI = "profile_photo_uri"
+    }
 }
