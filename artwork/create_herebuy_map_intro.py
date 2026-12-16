@@ -6,7 +6,7 @@ from pathlib import Path
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parent
-OUT = ROOT / "HereBuy_MapIntro_PNG"
+OUT = ROOT / "HereBuy_MapIntro_Final_PNG"
 OUT.mkdir(exist_ok=True)
 
 bpy.ops.object.select_all(action="SELECT")
@@ -42,7 +42,9 @@ except AttributeError:
 
 def rgba(hex_color, alpha=1.0):
     value = hex_color.lstrip("#")
-    return tuple(int(value[i:i+2], 16) / 255 for i in (0, 2, 4)) + (alpha,)
+    srgb = [int(value[i:i+2], 16) / 255 for i in (0, 2, 4)]
+    linear = [channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4 for channel in srgb]
+    return tuple(linear) + (alpha,)
 
 
 def mat(name, hex_color, alpha=1.0):
@@ -76,6 +78,9 @@ RING_MATS = [mat(f"08 ping {i} alpha", "#0F7B5F", 0.0) for i in range(2)]
 MAP_MATS = [mat("09 map road fade", "#FFF8E7"), mat("10 map park fade", "#A6CFAC"), mat("11 map block fade", "#E4EDD9")]
 HALO = mat("12 emblem gold halo", "#E3B341", 0.0)
 SWEEP = mat("13 cream light sweep", "#FFF8E7", 0.0)
+HALO.surface_render_method = "BLENDED"
+SWEEP.surface_render_method = "BLENDED"
+SHADOW = mat("14 subtle contact shadow", "#58745A", 0.12)
 
 
 def alpha_key(material, frame, value):
@@ -163,7 +168,7 @@ def make_eased():
 
 
 # A broad sage floor and shallow raised map pieces create soft contact shadows.
-cube("Sage full-screen map base", (0, 0, -0.16), (12.0, 19.0, 0.24), SAGE, 0)
+cube("Sage full-screen map base", (0, 0, -0.16), (30.0, 30.0, 0.24), SAGE, 0)
 map_root = empty("MAP | streets parks blocks")
 scale_keys(map_root, [(1, 1), (128, 1), (154, 0.001), (210, 0.001)])
 
@@ -211,6 +216,10 @@ for index, (x, y, w, h, angle) in enumerate(blocks):
     obj.rotation_euler.z = angle
     start = 5 + index * 2
     scale_keys(obj, [(1, 0.001), (start, 0.001), (start + 5, 1.14), (start + 9, 1), (135, 1), (210, 0.001)])
+    shadow = sphere(f"Soft block shadow {index + 1:02d}", (x + 0.05, y - 0.04, -0.028), 0.5, SHADOW, map_root)
+    shadow.scale = (w * 1.08, h * 1.08, 0.015)
+    for frame, amount in ((1, 0.001), (start, 0.001), (start + 9, 1), (135, 1), (210, 0.001)):
+        key(shadow, "scale", frame, (w * 1.08 * amount, h * 1.08 * amount, 0.015 * amount))
 for material in MAP_MATS:
     for frame, value in ((1, 1), (127, 1), (154, 0), (210, 1)):
         alpha_key(material, frame, value)
@@ -254,6 +263,9 @@ pin_data = [
 ]
 for index, (x, y, kind) in enumerate(pin_data):
     group = empty(f"LISTING PIN {index + 1:02d} {kind}", (x, y, 0.21))
+    shadow = sphere(f"Soft pin shadow {index + 1:02d}", (x + 0.08, y - 0.07, -0.027), 0.25, SHADOW)
+    for frame, amount in ((1, 0.001), (73 + index * 7, 0.001), (87 + index * 7, 1), (120, 1), (139 + index * 2, 0.001), (210, 0.001)):
+        key(shadow, "scale", frame, (1.4 * amount, 0.8 * amount, 0.015 * amount))
     sphere("Emerald pin head", (0, 0.1, 0), 0.22, EMERALD, group)
     cone_vertices = [(-0.13, -0.02, 0.005), (0.13, -0.02, 0.005), (0, -0.33, 0.005),
                      (-0.13, -0.02, 0.12), (0.13, -0.02, 0.12), (0, -0.33, 0.12)]
@@ -278,8 +290,11 @@ for index, (x, y, kind) in enumerate(pin_data):
 
 # A compact house emblem grows from the merged dot; a gold halo and cream sweep finish it.
 emblem = empty("HEREBUY HOUSE EMBLEM", (0, 0.65, 0.35))
+emblem_shadow = sphere("Soft emblem shadow", (0.1, 0.56, -0.026), 0.65, SHADOW)
+for frame, amount in ((1, 0.001), (140, 0.001), (164, 1), (193, 1), (204, 0.001), (210, 0.001)):
+    key(emblem_shadow, "scale", frame, (2.2 * amount, 1.45 * amount, 0.015 * amount))
 cube("Emerald house body", (0, -0.03, 0), (1.05, 0.85, 0.15), EMERALD, 0.13, emblem)
-for x, angle in ((-0.28, -math.pi / 4), (0.28, math.pi / 4)):
+for x, angle in ((-0.28, math.pi / 4), (0.28, -math.pi / 4)):
     roof = cube("Gold roof stroke", (x, 0.54, 0.05), (0.66, 0.13, 0.19), GOLD, 0.055, emblem)
     roof.rotation_euler.z = angle
 cube("Cream door", (0, -0.27, 0.095), (0.21, 0.36, 0.035), CREAM, 0.035, emblem)
@@ -302,7 +317,7 @@ for frame, value in ((1, 0), (153, 0), (156, 0.7), (162, 0.7), (165, 0), (210, 0
 # Two part wordmark moves inward below the house.
 font_path = Path("C:/Windows/Fonts/seguisb.ttf")
 font = bpy.data.fonts.load(str(font_path)) if font_path.exists() else None
-for word, x, material, incoming in (("Here", -1.3, EMERALD, -4.2), ("Buy", 1.3, GOLD, 4.2)):
+for word, x, material, incoming in (("Here", -0.64, EMERALD, -4.2), ("Buy", 0.64, GOLD, 4.2)):
     curve = bpy.data.curves.new(f"{word} font", "FONT")
     curve.body = word
     curve.size = 0.76
@@ -337,14 +352,14 @@ for frame, angle in ((1, 0), (36, 0.13), (120, 0.16), (156, 0.08), (192, 0.04), 
 world = bpy.data.worlds.new("Sage ambient world")
 world.use_nodes = True
 background = next(node for node in world.node_tree.nodes if node.type == "BACKGROUND")
-background.inputs["Color"].default_value = rgba("#FFF8E7")
+background.inputs["Color"].default_value = rgba("#CFE0CC")
 background.inputs["Strength"].default_value = 0.6
 scene.world = world
 light_data = bpy.data.lights.new("Large softbox", "AREA")
 light = bpy.data.objects.new("Large softbox", light_data)
 scene.collection.objects.link(light)
 light.location = (-3.5, -4.5, 8)
-light_data.energy = 360
+light_data.energy = 700
 light_data.shape = "DISK"
 light_data.size = 8
 
