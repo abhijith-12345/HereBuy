@@ -40,6 +40,19 @@ object MarketplaceMoney {
 
     fun minorToMajor(value: Long, exponent: Int): BigDecimal = BigDecimal.valueOf(value, exponent)
 
+    /** Uses the major-unit price when an older API omits the minor-unit field. */
+    fun resolveMinorUnits(minorUnits: Long?, majorAmount: Double?, exponent: Int): Long? {
+        if (minorUnits != null && minorUnits != 0L) return minorUnits
+        if (majorAmount == null) return minorUnits
+        if (majorAmount == 0.0) return minorUnits ?: 0L
+        require(exponent in 0..3) { "Unsupported currency precision." }
+        require(majorAmount.isFinite() && majorAmount > 0.0) { "Invalid major-unit price." }
+        return BigDecimal.valueOf(majorAmount)
+            .movePointRight(exponent)
+            .setScale(0, RoundingMode.HALF_UP)
+            .longValueExact()
+    }
+
     fun formatMinor(value: Long, currencyCode: String, exponent: Int, locale: Locale = Locale.getDefault()): String {
         val currency = runCatching { Currency.getInstance(currencyCode) }.getOrNull()
             ?: return "$currencyCode ${minorToMajor(value, exponent).toPlainString()}"

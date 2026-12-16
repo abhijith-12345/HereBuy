@@ -36,6 +36,8 @@ data class ChatConversation(
     @SerialName("peer_id") val peerId: String,
     @SerialName("peer_username") val peerUsername: String? = null,
     @SerialName("peer_display_name") val peerDisplayName: String,
+    @SerialName("history_conversation_ids") val historyConversationIds: List<String> = emptyList(),
+    @SerialName("listing_enquiries") val listingEnquiries: List<ChatListingEnquiry> = emptyList(),
     @SerialName("listing_id") val listingId: String?,
     @SerialName("listing_title") val listingTitle: String?,
     @SerialName("listing_price") val listingPrice: Double?,
@@ -64,6 +66,17 @@ data class ChatConversation(
     @SerialName("created_at") val createdAt: String,
     @SerialName("updated_at") val updatedAt: String
 )
+
+@Serializable
+data class ChatListingEnquiry(
+    val id: String,
+    @SerialName("listing_id") val listingId: String,
+    @SerialName("listing_title") val listingTitle: String,
+    @SerialName("enquirer_id") val enquirerId: String,
+    @SerialName("created_at") val createdAt: String
+)
+
+fun ChatConversation.containsHistory(id: String): Boolean = this.id == id || id in historyConversationIds
 
 @Serializable
 data class ChatMessageRequest(
@@ -102,7 +115,8 @@ data class DecryptedChatMessage(
     val text: String?,
     val verificationFailed: Boolean = false,
     val untrustedIdentity: Boolean = false,
-    val attachmentIds: List<String> = emptyList()
+    val attachmentIds: List<String> = emptyList(),
+    val productReply: ChatProductReply? = null
 )
 
 @Serializable
@@ -112,7 +126,21 @@ data class PreparedChatMessage(
 )
 
 @Serializable
-data class ChatMessageContent(val text: String = "", @SerialName("attachment_ids") val attachmentIds: List<String> = emptyList())
+data class ChatMessageContent(
+    val text: String = "",
+    @SerialName("attachment_ids") val attachmentIds: List<String> = emptyList(),
+    @SerialName("product_reply") val productReply: ChatProductReply? = null
+)
+
+@Serializable
+data class ChatProductReply(
+    @SerialName("listing_id") val listingId: String,
+    val title: String,
+    @SerialName("enquiry_id") val enquiryId: String? = null,
+    @SerialName("price_minor_units") val priceMinorUnits: Long? = null,
+    @SerialName("currency_code") val currencyCode: String = "INR",
+    @SerialName("currency_exponent") val currencyExponent: Int = 2
+)
 
 @Serializable
 data class ChatAttachmentRequest(
@@ -160,7 +188,8 @@ data class ChatTypingRequest(val typing: Boolean)
 data class MarketplaceOfferCreateRequest(
     @SerialName("idempotency_key") val idempotencyKey: String,
     val quantity: String,
-    @SerialName("proposed_total_minor") val proposedTotalMinor: Long
+    @SerialName("proposed_total_minor") val proposedTotalMinor: Long,
+    @SerialName("listing_id") val listingId: String? = null
 )
 
 @Serializable

@@ -15,13 +15,15 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.chat_keys import validate_encryption_public_key
+from app.chat_threads import thread_conversations, thread_ids
 from app import chat_live
 from app.inventory import available_quantity, decimal_text, public_status
 from app.dependencies import get_current_user
-from app.models import ChatAttachment, ChatConversation, ChatMessage, ChatPublicKey, ChatReadState, ChatDeliveryState, ChatBlock, ChatReport, Listing, User
+from app.models import ChatAttachment, ChatConversation, ChatListingEnquiry, ChatMessage, ChatPublicKey, ChatReadState, ChatDeliveryState, ChatBlock, ChatReport, Listing, User
 from app.schemas import (
     ChatConversationCreate,
     ChatConversationPublic,
+    ChatListingEnquiryPublic,
     ChatKeyListResponse,
     ChatKeyRegistration,
     ChatMessageCreate,
@@ -67,33 +69,53 @@ def _sync_expired_presence(db: Session) -> None:
 
 def _conversation_public(conversation: ChatConversation, user: User, db: Session) -> ChatConversationPublic:
     _sync_expired_presence(db)
+    history = thread_conversations(conversation, db)
+    conversation = history[0]
+    ids = [row.id for row in history]
+    context = max(history, key=lambda row: (row.updated_at, row.id))
+    activity_at = context.updated_at
+    if db.scalar(select(ChatListingEnquiry.id).where(ChatListingEnquiry.conversation_id == conversation.id).limit(1)):
+        context = conversation
     peer_id = (
         conversation.participant_b_id
         if conversation.participant_a_id == user.id
         else conversation.participant_a_id
     )
     peer = db.get(User, peer_id)
-    listing = db.get(Listing, conversation.listing_id) if conversation.listing_id else None
+    listing = db.get(Listing, context.listing_id) if context.listing_id else None
     if peer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation participant no longer exists")
-    latest = db.scalar(select(ChatMessage).where(ChatMessage.conversation_id == conversation.id)
+    latest = db.scalar(select(ChatMessage).where(ChatMessage.conversation_id.in_(ids))
                        .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(1))
-    own_state = db.get(ChatReadState, (conversation.id, user.id))
-    peer_state = db.get(ChatReadState, (conversation.id, peer_id))
-    peer_delivery = db.get(ChatDeliveryState, (conversation.id, peer_id))
+    peer_read_message = db.scalar(select(ChatMessage).join(ChatReadState, ChatReadState.message_id == ChatMessage.id)
+        .where(ChatReadState.conversation_id.in_(ids), ChatReadState.user_id == peer_id)
+        .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(1))
+    peer_delivered_message = db.scalar(select(ChatMessage).join(ChatDeliveryState, ChatDeliveryState.message_id == ChatMessage.id)
+        .where(ChatDeliveryState.conversation_id.in_(ids), ChatDeliveryState.user_id == peer_id)
+        .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(1))
     unread_query = select(func.count()).select_from(ChatMessage).where(
-        ChatMessage.conversation_id == conversation.id, ChatMessage.recipient_id == user.id)
-    if own_state:
-        cursor = db.get(ChatMessage, own_state.message_id)
-        if cursor:
-            unread_query = unread_query.where(or_(ChatMessage.created_at > cursor.created_at,
-                and_(ChatMessage.created_at == cursor.created_at, ChatMessage.id > cursor.id)))
+        ChatMessage.conversation_id.in_(ids), ChatMessage.recipient_id == user.id, ChatMessage.read_at.is_(None))
+    enquiries = [ChatListingEnquiryPublic(
+        id=row.id, listing_id=row.listing_id, listing_title=row.listing_title_snapshot,
+        enquirer_id=row.enquirer_id, created_at=row.created_at,
+    ) for row in db.scalars(select(ChatListingEnquiry).where(ChatListingEnquiry.conversation_id.in_(ids))
+        .order_by(ChatListingEnquiry.created_at, ChatListingEnquiry.id))]
+    known_listings = {row.listing_id for row in enquiries}
+    for row in history:
+        if row.listing_id and row.listing_id not in known_listings:
+            product = db.get(Listing, row.listing_id)
+            enquiries.append(ChatListingEnquiryPublic(id=f"legacy:{row.id}", listing_id=row.listing_id,
+                listing_title=product.title if product else "Unavailable product",
+                enquirer_id=row.buyer_id or row.participant_a_id, created_at=row.created_at))
+            known_listings.add(row.listing_id)
     return ChatConversationPublic(
         id=conversation.id,
         peer_id=peer.id,
         peer_username=peer.username,
         peer_display_name=peer.display_name,
-        listing_id=conversation.listing_id,
+        history_conversation_ids=ids,
+        listing_enquiries=enquiries,
+        listing_id=context.listing_id,
         listing_title=listing.title if listing else None,
         listing_price=(float(Decimal(listing.price_minor_units).scaleb(-(listing.currency_exponent or 2)))
                        if listing and listing.price_minor_units is not None else listing.price if listing else None),
@@ -106,21 +128,21 @@ def _conversation_public(conversation: ChatConversation, user: User, db: Session
         listing_quantity_unit=listing.quantity_unit if listing else None,
         listing_status=public_status(listing) if listing else None,
         listing_thumbnail=listing.photo_urls[0] if listing and listing.photo_urls else None,
-        seller_id=conversation.seller_id or (listing.seller_id if listing else None),
-        buyer_id=conversation.buyer_id or ((peer_id if listing.seller_id == user.id else user.id) if listing else None),
+        seller_id=listing.seller_id if listing else context.seller_id,
+        buyer_id=((peer_id if listing.seller_id == user.id else user.id) if listing else context.buyer_id),
         unread_count=db.scalar(unread_query) or 0,
         blocked_by_me=db.get(ChatBlock, (user.id, peer_id)) is not None,
         messaging_blocked=_is_blocked(user.id, peer_id, db),
-        peer_read_message_id=peer_state.message_id if peer_state else None,
-        peer_read_message_created_at=(db.get(ChatMessage, peer_state.message_id).created_at if peer_state and db.get(ChatMessage, peer_state.message_id) else None),
-        peer_delivered_message_id=peer_delivery.message_id if peer_delivery else None,
-        peer_delivered_message_created_at=(db.get(ChatMessage, peer_delivery.message_id).created_at if peer_delivery and db.get(ChatMessage, peer_delivery.message_id) else None),
+        peer_read_message_id=peer_read_message.id if peer_read_message else None,
+        peer_read_message_created_at=peer_read_message.created_at if peer_read_message else None,
+        peer_delivered_message_id=peer_delivered_message.id if peer_delivered_message else None,
+        peer_delivered_message_created_at=peer_delivered_message.created_at if peer_delivered_message else None,
         latest_message=ChatMessagePublic.model_validate(latest) if latest else None,
         peer_online=not peer.hide_presence and chat_live.is_online(peer.id),
-        peer_typing=not peer.hide_presence and chat_live.is_typing(conversation.id, peer.id),
+        peer_typing=not peer.hide_presence and any(chat_live.is_typing(id, peer.id) for id in ids),
         peer_last_seen_at=None if peer.hide_presence or chat_live.is_online(peer.id) else peer.last_seen_at,
         created_at=conversation.created_at,
-        updated_at=conversation.updated_at,
+        updated_at=activity_at,
     )
 
 
@@ -248,7 +270,14 @@ def get_conversations(
         .where(or_(ChatConversation.participant_a_id == user.id, ChatConversation.participant_b_id == user.id))
         .order_by(ChatConversation.updated_at.desc(), ChatConversation.id.desc())
     ).all()
-    return [_conversation_public(conversation, user, db) for conversation in conversations]
+    result = []
+    peers = set()
+    for conversation in conversations:
+        pair = tuple(sorted((conversation.participant_a_id, conversation.participant_b_id)))
+        if pair not in peers:
+            result.append(_conversation_public(conversation, user, db))
+            peers.add(pair)
+    return result
 
 
 @router.post("/conversations", response_model=ChatConversationPublic, status_code=status.HTTP_201_CREATED)
@@ -257,7 +286,7 @@ def create_conversation(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatConversationPublic:
-    """Creates or returns the unique direct conversation for this pair and listing."""
+    """Returns one direct chat per user pair and records the product being enquired about."""
     try:
         recipient_id = str(uuid.UUID(payload.recipient_id))
         listing_id = str(uuid.UUID(payload.listing_id))
@@ -275,10 +304,13 @@ def create_conversation(
         raise HTTPException(status_code=403, detail="Messaging is blocked for this account")
 
     participant_a, participant_b = sorted((user.id, peer.id))
-    unique_material = f"{participant_a}\n{participant_b}\n{listing_id or ''}".encode("utf-8")
+    unique_material = f"{participant_a}\n{participant_b}".encode("utf-8")
     conversation_key = hashlib.sha256(unique_material).hexdigest()
     conversation = db.scalar(
-        select(ChatConversation).where(ChatConversation.conversation_key == conversation_key)
+        select(ChatConversation).where(or_(
+            and_(ChatConversation.participant_a_id == participant_a, ChatConversation.participant_b_id == participant_b),
+            and_(ChatConversation.participant_a_id == participant_b, ChatConversation.participant_b_id == participant_a),
+        )).order_by(ChatConversation.created_at, ChatConversation.id).limit(1)
     )
     if conversation is None:
         conversation = ChatConversation(
@@ -301,11 +333,34 @@ def create_conversation(
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Could not start conversation") from None
         else:
             db.refresh(conversation)
-    elif conversation.buyer_id is None or conversation.seller_id is None:
-        conversation.buyer_id = user.id
-        conversation.seller_id = peer.id
+    # Preserve the old context before switching a legacy conversation to another item.
+    if conversation.listing_id and not db.scalar(select(ChatListingEnquiry.id).where(
+        ChatListingEnquiry.conversation_id == conversation.id,
+        ChatListingEnquiry.listing_id == conversation.listing_id,
+    )):
+        old_listing = db.get(Listing, conversation.listing_id)
+        db.add(ChatListingEnquiry(conversation_id=conversation.id, listing_id=conversation.listing_id,
+            listing_title_snapshot=old_listing.title if old_listing else "Unavailable product",
+            enquirer_id=conversation.buyer_id or user.id, created_at=conversation.created_at))
+        db.flush()
+    if not db.scalar(select(ChatListingEnquiry.id).where(
+        ChatListingEnquiry.conversation_id == conversation.id, ChatListingEnquiry.listing_id == listing_id,
+    )):
+        db.add(ChatListingEnquiry(conversation_id=conversation.id, listing_id=listing_id,
+            listing_title_snapshot=listing.title, enquirer_id=user.id))
+    conversation.buyer_id = user.id
+    conversation.seller_id = peer.id
+    conversation.listing_id = listing_id
+    conversation.updated_at = datetime.now(timezone.utc)
+    try:
         db.commit()
-        db.refresh(conversation)
+    except IntegrityError:
+        db.rollback()
+        # A concurrent enquiry can already have inserted this product context.
+        if not db.scalar(select(ChatListingEnquiry.id).where(
+            ChatListingEnquiry.conversation_id == conversation.id, ChatListingEnquiry.listing_id == listing_id,
+        )):
+            raise HTTPException(status_code=409, detail="Product enquiry changed; retry") from None
     return _conversation_public(conversation, user, db)
 
 
@@ -320,12 +375,13 @@ def get_messages(
     """Returns ciphertext messages for one participant, with an optional message-ID cursor."""
     conversation = db.get(ChatConversation, conversation_id)
     _require_enquiry(conversation, user, db)
-    query = select(ChatMessage).where(ChatMessage.conversation_id == conversation.id)
+    ids = thread_ids(conversation, db)
+    query = select(ChatMessage).where(ChatMessage.conversation_id.in_(ids))
     if after and before:
         raise HTTPException(status_code=422, detail="Use one message cursor")
     if before:
         cursor = db.get(ChatMessage, before)
-        if cursor is None or cursor.conversation_id != conversation.id:
+        if cursor is None or cursor.conversation_id not in ids:
             raise HTTPException(status_code=422, detail="Invalid message cursor")
         query = query.where(or_(ChatMessage.created_at < cursor.created_at,
             and_(ChatMessage.created_at == cursor.created_at, ChatMessage.id < cursor.id)))
@@ -333,7 +389,7 @@ def get_messages(
         return ChatMessagesResponse(messages=[ChatMessagePublic.model_validate(message) for message in reversed(messages)])
     if after:
         cursor = db.get(ChatMessage, after)
-        if cursor is None or cursor.conversation_id != conversation.id:
+        if cursor is None or cursor.conversation_id not in ids:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid message cursor")
         query = query.where(
             or_(
@@ -629,7 +685,7 @@ def get_attachment(
 ) -> ChatAttachmentPublic:
     conversation = _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
     attachment = db.get(ChatAttachment, attachment_id)
-    if attachment is None or attachment.conversation_id != conversation.id:
+    if attachment is None or attachment.conversation_id not in thread_ids(conversation, db):
         raise HTTPException(status_code=404, detail="Attachment not found")
     return _attachment_public(attachment, user.id)
 
@@ -714,9 +770,10 @@ def mark_delivered(
     user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
     """Records recipient-client acknowledgement once; delivery state never moves backwards."""
-    _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    conversation = _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    ids = thread_ids(conversation, db)
     message = db.get(ChatMessage, message_id)
-    if message is None or message.conversation_id != conversation_id or message.recipient_id != user.id:
+    if message is None or message.conversation_id not in ids or message.recipient_id != user.id:
         raise HTTPException(status_code=404, detail="Message not found")
     now = datetime.now(timezone.utc)
     state = db.get(ChatDeliveryState, (conversation_id, user.id))
@@ -728,7 +785,7 @@ def mark_delivered(
         state.message_id = message.id
         state.delivered_at = now
     db.execute(update(ChatMessage).where(
-        ChatMessage.conversation_id == conversation_id,
+        ChatMessage.conversation_id.in_(ids),
         ChatMessage.recipient_id == user.id,
         or_(ChatMessage.created_at < message.created_at,
             and_(ChatMessage.created_at == message.created_at, ChatMessage.id <= message.id)),
@@ -739,9 +796,10 @@ def mark_delivered(
 
 @router.post("/conversations/{conversation_id}/read", status_code=204)
 def mark_read(conversation_id: str, payload: ChatReadRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    conversation = _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    ids = thread_ids(conversation, db)
     message = db.get(ChatMessage, payload.message_id)
-    if message is None or message.conversation_id != conversation_id:
+    if message is None or message.conversation_id not in ids:
         raise HTTPException(status_code=422, detail="Invalid read cursor")
     state = db.get(ChatReadState, (conversation_id, user.id))
     previous = db.get(ChatMessage, state.message_id) if state else None
@@ -755,7 +813,7 @@ def mark_read(conversation_id: str, payload: ChatReadRequest, user: User = Depen
         state.message_id = message.id
         state.read_at = now
     db.execute(update(ChatMessage).where(
-        ChatMessage.conversation_id == conversation_id,
+        ChatMessage.conversation_id.in_(ids),
         ChatMessage.recipient_id == user.id,
         or_(ChatMessage.created_at < message.created_at,
             and_(ChatMessage.created_at == message.created_at, ChatMessage.id <= message.id)),

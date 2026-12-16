@@ -184,7 +184,7 @@ class MyListingsScreen(
             })
             card.addView(titleRow)
             card.addView(TextView(activity).apply {
-                text = "${MarketplaceMoney.formatMinor(listing.priceMinorUnits, listing.currencyCode, listing.currencyExponent)} / ${listing.quantityUnit}  ·  ${listing.category}"
+                text = "${MarketplaceMoney.formatMinor(listing.effectivePriceMinorUnits, listing.currencyCode, listing.currencyExponent)} / ${listing.quantityUnit}  ·  ${listing.category}"
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.rgb(24, 130, 91))

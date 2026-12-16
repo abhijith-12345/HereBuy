@@ -113,7 +113,6 @@ class ChatConversation(Base):
     __tablename__ = "chat_conversations"
     __table_args__ = (
         Index("uq_chat_conversations_key", "conversation_key", unique=True),
-        Index("uq_chat_conversation_listing_pair", "buyer_id", "seller_id", "listing_id", unique=True),
         Index("ix_chat_conversations_participant_a", "participant_a_id"),
         Index("ix_chat_conversations_participant_b", "participant_b_id"),
         Index("ix_chat_conversations_participants_updated", "participant_a_id", "participant_b_id", "updated_at"),
@@ -129,6 +128,19 @@ class ChatConversation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
     marketplace_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class ChatListingEnquiry(Base):
+    """Product context in a user-to-user thread; message contents stay client encrypted."""
+    __tablename__ = "chat_listing_enquiries"
+    __table_args__ = (UniqueConstraint("conversation_id", "listing_id", name="uq_chat_listing_enquiry"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    listing_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    listing_title_snapshot: Mapped[str] = mapped_column(String(160), nullable=False)
+    enquirer_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
 class ChatMessage(Base):
@@ -220,7 +232,7 @@ class ChatMarketplaceOffer(Base):
     __table_args__ = (
         Index("ix_chat_marketplace_offers_conversation_created", "conversation_id", "created_at", "id"),
         Index("ix_chat_marketplace_offers_creator_created", "creator_id", "created_at"),
-        Index("uq_chat_marketplace_one_pending_offer", "conversation_id", unique=True,
+        Index("uq_chat_pending_offer_product", "conversation_id", "listing_id", unique=True,
               sqlite_where=text("status = 'PENDING'"), postgresql_where=text("status = 'PENDING'")),
         UniqueConstraint("creator_id", "idempotency_key", name="uq_chat_marketplace_offer_idempotency"),
         CheckConstraint("quantity > 0", name="ck_chat_marketplace_offer_positive_quantity"),
@@ -257,7 +269,7 @@ class ProductReservation(Base):
     __table_args__ = (
         Index("ix_product_reservations_listing_status_expiry", "listing_id", "status", "expires_at"),
         Index("ix_product_reservations_conversation_created", "conversation_id", "created_at"),
-        Index("uq_product_reservations_one_active_conversation", "conversation_id", unique=True,
+        Index("uq_chat_active_reservation_product", "conversation_id", "listing_id", unique=True,
               sqlite_where=text("status = 'ACTIVE'"), postgresql_where=text("status = 'ACTIVE'")),
         UniqueConstraint("offer_id", name="uq_product_reservation_offer"),
         CheckConstraint("quantity > 0", name="ck_product_reservation_positive_quantity"),

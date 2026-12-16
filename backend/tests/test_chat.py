@@ -24,7 +24,7 @@ from app.database import Base, get_db
 from app import database as database_module
 from app import chat_live
 from app.main import app
-from app.models import ChatAttachment, ChatDeliveryState, ChatMessage, ChatReport, Listing, PushDevice, User
+from app.models import ChatAttachment, ChatConversation, ChatDeliveryState, ChatMessage, ChatReport, Listing, PushDevice, User
 from app.security import create_access_token
 
 PREFIX = "/api/v1/chat"
@@ -381,6 +381,50 @@ class ChatApiTests(unittest.TestCase):
         response = self.client.post(f"{PREFIX}/conversations", headers=self.headers[1], json={
             "recipient_id": self.users[1].id, "listing_id": self.listing.id})
         self.assertEqual(response.status_code, 422)
+
+    def test_products_from_same_seller_share_one_chat_with_enquiry_history(self):
+        second_listing = Listing(id=str(uuid.uuid4()), seller_id=self.users[1].id, title="Desk lamp",
+                                 category="Home", price=40, latitude=13, longitude=78)
+        self.db.add(second_listing)
+        self.db.commit()
+        first_message = self.envelope()
+        self.assertEqual(self.client.post(f"{self.url}/messages", headers=self.headers[0], json=first_message).status_code, 201)
+        response = self.client.post(f"{PREFIX}/conversations", headers=self.headers[0], json={
+            "recipient_id": self.users[1].id, "listing_id": second_listing.id})
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["id"], self.conversation)
+        self.assertEqual(response.json()["listing_id"], second_listing.id)
+        self.assertEqual({e["listing_id"] for e in response.json()["listing_enquiries"]}, {self.listing.id, second_listing.id})
+        for headers in self.headers[:2]:
+            inbox = self.client.get(f"{PREFIX}/conversations", headers=headers).json()
+            self.assertEqual(len(inbox), 1)
+        self.assertEqual(self.client.get(f"{self.url}/messages", headers=self.headers[1]).json()["messages"][0]["signature"], first_message["signature"])
+
+    def test_legacy_threads_share_history_without_changing_signed_envelopes(self):
+        original_id = self.conversation
+        canonical_message = self.envelope()
+        self.assertEqual(self.client.post(f"{self.url}/messages", headers=self.headers[0], json=canonical_message).status_code, 201)
+        legacy = ChatConversation(conversation_key="legacy-product-key", participant_a_id=self.users[0].id,
+            participant_b_id=self.users[1].id, buyer_id=self.users[0].id, seller_id=self.users[1].id)
+        self.db.add(legacy)
+        self.db.commit()
+        self.conversation = legacy.id
+        legacy_message = self.envelope()
+        self.assertEqual(self.client.post(f"{PREFIX}/conversations/{legacy.id}/messages", headers=self.headers[0], json=legacy_message).status_code, 201)
+        self.conversation = original_id
+        inbox = self.client.get(f"{PREFIX}/conversations", headers=self.headers[1]).json()
+        self.assertEqual(len(inbox), 1)
+        self.assertEqual(set(inbox[0]["history_conversation_ids"]), {original_id, legacy.id})
+        self.assertEqual(inbox[0]["unread_count"], 2)
+        messages = self.client.get(f"{self.url}/messages", headers=self.headers[1]).json()["messages"]
+        self.assertEqual([m["conversation_id"] for m in messages], [original_id, legacy.id])
+        self.assertEqual(messages[1]["signature"], legacy_message["signature"])
+        after = self.client.get(f"{self.url}/messages?after={canonical_message['id']}", headers=self.headers[1]).json()["messages"]
+        self.assertEqual([m["id"] for m in after], [legacy_message["id"]])
+        read = self.client.post(f"{self.url}/read", headers=self.headers[1], json={"message_id": legacy_message["id"]})
+        self.assertIn(read.status_code, (200, 204), read.text)
+        self.assertEqual(self.client.get(f"{PREFIX}/conversations", headers=self.headers[1]).json()[0]["unread_count"], 0)
+        self.assertEqual(self.client.get(f"{self.url}/messages", headers=self.headers[2]).status_code, 404)
 
     def test_message_rate_limit_is_per_authenticated_sender(self):
         for _ in range(30):

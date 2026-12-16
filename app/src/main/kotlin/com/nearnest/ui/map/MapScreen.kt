@@ -308,7 +308,7 @@ class MapScreen(private val activity: Activity) {
     private fun showListingCard(listing: NearbyListing, position: LatLng) {
         dismissListingCard()
         val price = MarketplaceMoney.formatMinor(
-            listing.priceMinorUnits, listing.currencyCode, listing.currencyExponent, listingFormat
+            listing.effectivePriceMinorUnits, listing.currencyCode, listing.currencyExponent, listingFormat
         ) + "/${listing.quantityUnit}"
         val availability = when (listing.status.lowercase()) {
             "reserved" -> "Reserved"

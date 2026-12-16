@@ -12,6 +12,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.chat_threads import thread_ids
 from app.database import SessionLocal, get_db
 from app.dependencies import get_current_user
 from app.models import (
@@ -169,10 +170,11 @@ def _rate_limit(db: Session, user_id: str, now: datetime) -> None:
 @router.get("/pickups", response_model=list[PickupAppointmentPublic])
 def get_pickups(conversation_id: str, user: User = Depends(get_current_user),
                 db: Session = Depends(get_db)) -> list[PickupAppointmentPublic]:
-    _conversation(conversation_id, user, db)
+    conversation = _conversation(conversation_id, user, db)
+    ids = thread_ids(conversation, db)
     now = datetime.now(timezone.utc)
     expired = db.scalars(select(PickupAppointment).join(ProductReservation).where(
-        PickupAppointment.conversation_id == conversation_id,
+        PickupAppointment.conversation_id.in_(ids),
         PickupAppointment.status == "PENDING",
         ProductReservation.status != "ACTIVE",
     )).all()
@@ -180,7 +182,7 @@ def get_pickups(conversation_id: str, user: User = Depends(get_current_user),
         item.status = "CANCELLED"
         item.updated_at = now
     due = db.scalars(select(PickupAppointment).join(ProductReservation).where(
-        PickupAppointment.conversation_id == conversation_id,
+        PickupAppointment.conversation_id.in_(ids),
         PickupAppointment.status == "PENDING",
         ProductReservation.status == "ACTIVE",
         ProductReservation.expires_at <= now,
@@ -189,7 +191,7 @@ def get_pickups(conversation_id: str, user: User = Depends(get_current_user),
         item.status = "EXPIRED"
         item.updated_at = now
     missed_proposals = db.scalars(select(PickupAppointment).where(
-        PickupAppointment.conversation_id == conversation_id,
+        PickupAppointment.conversation_id.in_(ids),
         PickupAppointment.status == "PENDING",
         PickupAppointment.scheduled_at <= now,
     )).all()
@@ -199,7 +201,7 @@ def get_pickups(conversation_id: str, user: User = Depends(get_current_user),
     if expired or due or missed_proposals:
         db.commit()
     rows = db.scalars(select(PickupAppointment).where(
-        PickupAppointment.conversation_id == conversation_id,
+        PickupAppointment.conversation_id.in_(ids),
     ).order_by(PickupAppointment.created_at, PickupAppointment.id)).all()
     return [_appointment_public(row, db) for row in rows]
 
@@ -453,9 +455,10 @@ def decline_extension(extension_id: str, conversation_id: str, payload: PickupAc
 @router.get("/pickup-locations", response_model=list[SharedPickupLocationPublic])
 def get_pickup_locations(conversation_id: str, user: User = Depends(get_current_user),
                          db: Session = Depends(get_db)) -> list[SharedPickupLocationPublic]:
-    _conversation(conversation_id, user, db)
+    conversation = _conversation(conversation_id, user, db)
+    ids = thread_ids(conversation, db)
     rows = db.scalars(select(SharedPickupLocation).where(
-        SharedPickupLocation.conversation_id == conversation_id,
+        SharedPickupLocation.conversation_id.in_(ids),
     ).order_by(SharedPickupLocation.created_at)).all()
     return [_location_public(row) for row in rows]
 

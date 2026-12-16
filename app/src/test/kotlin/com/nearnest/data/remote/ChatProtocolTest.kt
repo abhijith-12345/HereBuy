@@ -18,6 +18,47 @@ import org.junit.Test
 class ChatProtocolTest {
     init { HybridConfig.register() }
 
+    @Test fun queuedFirstContactBindsToTheFirstPublishedKey() {
+        assertEquals("first-key", ChatProtocol.deliverySafetyNumber(null, null, "first-key"))
+        assertEquals("known-key", ChatProtocol.deliverySafetyNumber("known-key", "known-key", "known-key"))
+    }
+
+    @Test fun queuedMessagesNeverSilentlyAcceptChangedKeys() {
+        assertThrows(GeneralSecurityException::class.java) {
+            ChatProtocol.deliverySafetyNumber("old-key", null, "new-key")
+        }
+        assertThrows(GeneralSecurityException::class.java) {
+            ChatProtocol.deliverySafetyNumber(null, "old-key", "new-key")
+        }
+        assertThrows(GeneralSecurityException::class.java) {
+            ChatProtocol.deliverySafetyNumber("old-key", "verified-new-key", "old-key")
+        }
+    }
+
+    @Test fun productReplySnapshotSurvivesEncryptionForBothParticipants() {
+        val alice = newKey()
+        val bob = newKey()
+        val product = ChatProductReply("listing-a", "Garden chair", "enquiry-a", 12_500, "INR", 2)
+        val message = ChatMessageContent("Is this still available?", productReply = product)
+        val plaintext = ChatProtocol.encodeContent(message).toByteArray(Charsets.UTF_8)
+        for (key in listOf(alice, bob)) {
+            val encrypted = ChatProtocol.encrypt(plaintext, publicJson(key), context)
+            val decoded = ChatProtocol.decodeContent(String(ChatProtocol.decrypt(key, encrypted, context), Charsets.UTF_8))
+            assertEquals(message, decoded)
+        }
+        val laterProduct = product.copy(listingId = "listing-b", title = "Desk lamp", enquiryId = "enquiry-b")
+        ChatProtocol.encodeContent(message.copy(productReply = laterProduct))
+        assertEquals(product, ChatProtocol.decodeContent(String(plaintext, Charsets.UTF_8)).productReply)
+    }
+
+    @Test fun contentWithoutProductRepliesStillDecodes() {
+        assertEquals(ChatMessageContent("hello"), ChatProtocol.decodeContent("hello"))
+        val legacy = "herebuy-chat-content-v1\n{\"text\":\"photo\",\"attachment_ids\":[\"image-a\"]}"
+        assertEquals(ChatMessageContent("photo", listOf("image-a")), ChatProtocol.decodeContent(legacy))
+        val reservedText = ChatMessageContent("herebuy-chat-content-v1\nThis is ordinary message text")
+        assertEquals(reservedText, ChatProtocol.decodeContent(ChatProtocol.encodeContent(reservedText)))
+    }
+
     private fun newKey(): KeysetHandle = KeysetHandle.generateNew(
         KeyTemplates.get("DHKEM_X25519_HKDF_SHA256_HKDF_SHA256_AES_256_GCM").toParameters())
 

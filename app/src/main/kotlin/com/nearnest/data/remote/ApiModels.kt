@@ -83,7 +83,11 @@ data class ListingItem(
     val longitude: Double,
     val status: String,
     @SerialName("created_at") val createdAt: String
-)
+) {
+    /** Falls back to the major-unit price when an older API omits price_minor_units. */
+    val effectivePriceMinorUnits: Long
+        get() = MarketplaceMoney.resolveMinorUnits(priceMinorUnits, price, currencyExponent) ?: 0L
+}
 
 /** New live listing alerts and the backend timestamp for the next incremental check. */
 @Serializable

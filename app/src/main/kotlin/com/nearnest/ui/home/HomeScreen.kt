@@ -244,18 +244,8 @@ class HomeScreen(
                     profileView.visibility = View.GONE
                     mapContent.visibility = View.GONE
                     mapControls.forEach { it.visibility = View.GONE }
-                    if (chatScreen == null) {
-                        chatScreen = ChatScreen(
-                            activity = activity,
-                            currentUser = currentUser,
-                            onExploreMap = { navigationBar.selectDestination(BottomNavBar.Destination.HOME) },
-                            onUnreadCountChanged = navigationBar::setChatCount,
-                            onChatPreviewPreferenceChanged = {
-                                registeredPushSettings = null
-                                restartAlertPolling()
-                            }
-                        )
-                        if (hasResumed) chatScreen?.onResume()
+                    if (chatView == null) {
+                        prepareChatScreen()
                         chatView = chatScreen?.createView()?.apply {
                             setPadding(0, contentTopInset, 0, contentBottomInset + dp(navigationBar.preferredHeightDp))
                             clipToPadding = false
@@ -270,6 +260,7 @@ class HomeScreen(
             }
         }, onSellingClick = { showMyListings() })
         bottomNavigationBar = navigationBar
+        prepareChatScreen()
         val searchBarHeightDp = if (compact) 46 else 50
         val searchTopOffsetDp = if (compact) 48 else 80
         val controlSizeDp = if (compact) 42 else 48
@@ -603,11 +594,38 @@ class HomeScreen(
         startAlertPolling()
     }
 
+    private fun prepareChatScreen() {
+        if (chatScreen != null) return
+        chatScreen = ChatScreen(
+            activity = activity,
+            currentUser = currentUser,
+            repository = chatRepository,
+            onExploreMap = { bottomNavigationBar?.selectDestination(BottomNavBar.Destination.HOME) },
+            onUnreadCountChanged = { bottomNavigationBar?.setChatCount(it) },
+            onChatPreviewPreferenceChanged = {
+                registeredPushSettings = null
+                restartAlertPolling()
+            }
+        )
+        if (hasResumed) chatScreen?.onResume()
+    }
+
     private fun startChatUnreadPolling() {
         if (!hasResumed || chatUnreadPollingJob?.isActive == true) return
         val token = AuthRepository(activity).getAccessToken() ?: return
         chatUnreadPollingJob = alertScope.launch {
+            var encryptionReady = false
             while (isActive) {
+                if (!encryptionReady) {
+                    try {
+                        chatScreen?.prepareEncryption(token)
+                        encryptionReady = true
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        android.util.Log.w("HereBuy", "Could not prepare chat encryption", error)
+                    }
+                }
                 if (selectedDestination != BottomNavBar.Destination.CHAT) {
                     try {
                         val unreadCount = chatRepository.getConversations(token).sumOf { it.unreadCount }
@@ -618,6 +636,7 @@ class HomeScreen(
                         android.util.Log.w("HereBuy", "Could not refresh unread message count", error)
                     }
                 }
+                chatScreen?.retryQueuedMessages()
                 delay(CHAT_UNREAD_POLL_INTERVAL_MS)
             }
         }

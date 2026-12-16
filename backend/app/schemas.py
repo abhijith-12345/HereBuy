@@ -180,12 +180,22 @@ class ChatConversationCreate(ChatRequest):
     listing_id: str = Field(min_length=36, max_length=36)
 
 
+class ChatListingEnquiryPublic(BaseModel):
+    id: str
+    listing_id: str
+    listing_title: str
+    enquirer_id: str
+    created_at: datetime
+
+
 class ChatConversationPublic(BaseModel):
     """Conversation metadata and the other participant's public display name."""
     id: str
     peer_id: str
     peer_username: str | None
     peer_display_name: str
+    history_conversation_ids: list[str] = Field(default_factory=list)
+    listing_enquiries: list[ChatListingEnquiryPublic] = Field(default_factory=list)
     listing_id: str | None
     listing_title: str | None
     listing_price: float | None
@@ -302,6 +312,7 @@ class ChatTypingRequest(ChatRequest):
 
 class MarketplaceOfferCreate(ChatRequest):
     idempotency_key: str = Field(min_length=36, max_length=36)
+    listing_id: str | None = Field(default=None, min_length=36, max_length=36)
     quantity: QuantityText
     proposed_total_minor: int = Field(ge=1, le=100000000000000)
 

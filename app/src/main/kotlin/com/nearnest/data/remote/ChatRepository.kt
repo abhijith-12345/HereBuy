@@ -16,13 +16,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.Json
 import java.util.UUID
 
 /** Chat API plus client-side encryption, signing, and decryption. */
 class ChatRepository(context: Context) {
+    class RecipientKeysUnavailableException : Exception("Waiting for secure delivery")
     private val crypto = ChatCryptoManager(context.applicationContext)
     private val identityMutex = Mutex()
     private val trustedKeys = context.applicationContext.getSharedPreferences("herebuy_chat_trusted_keys", Context.MODE_PRIVATE)
@@ -109,9 +107,14 @@ class ChatRepository(context: Context) {
     }
 
     suspend fun getConversation(token: String, id: String): ChatConversation {
-        val response = ApiClientProvider.client.get("${ApiClientProvider.baseUrl}/chat/conversations/$id") { bearerAuth(token) }
-        response.requireSuccess()
-        return response.body()
+        return try {
+            val response = ApiClientProvider.client.get("${ApiClientProvider.baseUrl}/chat/conversations/$id") { bearerAuth(token) }
+            response.requireSuccess()
+            response.body()
+        } catch (error: ApiException) {
+            if (error.statusCode != 404) throw error
+            getConversations(token).firstOrNull { it.id == id } ?: throw error
+        }
     }
 
     suspend fun getMarketplaceEvents(token: String, conversationId: String): List<MarketplaceEvent> {
@@ -421,14 +424,14 @@ class ChatRepository(context: Context) {
     ): String {
         val peerKeys = getUserKeys(accessToken, peerId).keys
         val peer = peerKeys.maxByOrNull { it.keyVersion }
-            ?: throw ChatCryptoManager.ChatCryptoException("The other person has not set up chat keys yet.")
+            ?: throw RecipientKeysUnavailableException()
         return ChatProtocol.safetyNumber(currentUserId, identity, peerId, peer)
     }
 
     /** Pins the exact public-key version whose safety number the screen accepted. */
     suspend fun trustPeerIdentity(token: String, userId: String, identity: ChatLocalIdentity, peerId: String, expectedNumber: String) {
         val peer = getUserKeys(token, peerId).keys.maxByOrNull { it.keyVersion }
-            ?: throw ChatCryptoManager.ChatCryptoException("The other person has not set up chat yet.")
+            ?: throw RecipientKeysUnavailableException()
         if (ChatProtocol.safetyNumber(userId, identity, peerId, peer) != expectedNumber) {
             throw ChatCryptoManager.ChatCryptoException("Chat security changed again. Check the safety number.")
         }
@@ -474,20 +477,19 @@ class ChatRepository(context: Context) {
         plainText: String,
         expectedSafetyNumber: String,
         messageId: String = UUID.randomUUID().toString(),
-        attachmentIds: List<String> = emptyList()
+        attachmentIds: List<String> = emptyList(),
+        productReply: ChatProductReply? = null
     ): PreparedChatMessage {
         val recipientKeys = getUserKeys(accessToken, conversation.peerId).keys
         val peerIdentity = recipientKeys.maxByOrNull { it.keyVersion }
-            ?: throw ChatCryptoManager.ChatCryptoException("Ask ${conversation.peerDisplayName} to open Chat once to set up encryption.")
+            ?: throw RecipientKeysUnavailableException()
 
         if (ChatProtocol.safetyNumber(currentUserId, identity, conversation.peerId, peerIdentity) != expectedSafetyNumber) {
             throw ChatCryptoManager.ChatCryptoException("Chat security changed. Verify the safety number before sending.")
         }
         require(plainText.toByteArray(Charsets.UTF_8).size <= 400_000) { "Message is too long." }
         val contextInfo = ChatProtocol.context(conversation.id, messageId, currentUserId, conversation.peerId)
-        val content = if (attachmentIds.isEmpty()) plainText else CONTENT_PREFIX + Json.encodeToString(
-            ChatMessageContent(plainText, attachmentIds)
-        )
+        val content = ChatProtocol.encodeContent(ChatMessageContent(plainText, attachmentIds, productReply))
         val plainBytes = content.toByteArray(Charsets.UTF_8)
         val ciphertextForSender = withContext(Dispatchers.IO) {
             crypto.encrypt(plainBytes, identity.encryptionPublicKey, contextInfo)
@@ -528,7 +530,7 @@ class ChatRepository(context: Context) {
         require(mediaType == "image/jpeg" || mediaType == "image/png" || mediaType == "image/webp") { "Choose a JPEG, PNG, or WebP image." }
         require(bytes.isNotEmpty() && bytes.size <= 2_000_000) { "Images must be compressed to 2 MB or less." }
         val peer = getUserKeys(token, conversation.peerId).keys.maxByOrNull { it.keyVersion }
-            ?: throw ChatCryptoManager.ChatCryptoException("Ask ${conversation.peerDisplayName} to open Chat once to set up encryption.")
+            ?: throw RecipientKeysUnavailableException()
         if (ChatProtocol.safetyNumber(currentUserId, identity, conversation.peerId, peer) != expectedSafetyNumber) {
             throw ChatCryptoManager.ChatCryptoException("Chat security changed. Verify the safety number before sending.")
         }
@@ -589,7 +591,7 @@ class ChatRepository(context: Context) {
     ): ByteArray {
         val isSender = attachment.senderId == currentUserId && attachment.recipientId == conversation.peerId
         val isRecipient = attachment.recipientId == currentUserId && attachment.senderId == conversation.peerId
-        if (attachment.conversationId != conversation.id || (!isSender && !isRecipient)) {
+        if (!conversation.containsHistory(attachment.conversationId) || (!isSender && !isRecipient)) {
             throw ChatCryptoManager.ChatCryptoException("This image belongs to another conversation.")
         }
         val senderKeys = getUserKeys(token, attachment.senderId).keys.associateBy { it.keyVersion }
@@ -611,7 +613,7 @@ class ChatRepository(context: Context) {
         return withContext(Dispatchers.IO) {
             crypto.decrypt(
                 currentUserId, keyVersion, Base64.decode(attachment.ciphertext, Base64.DEFAULT),
-                ChatProtocol.attachmentContext(conversation.id, attachment.id, attachment.senderId, attachment.recipientId)
+                ChatProtocol.attachmentContext(attachment.conversationId, attachment.id, attachment.senderId, attachment.recipientId)
             )
         }
     }
@@ -651,7 +653,7 @@ class ChatRepository(context: Context) {
         return messages.map { message ->
             val validParticipants = (message.senderId == currentUserId && message.recipientId == conversation.peerId) ||
                 (message.senderId == conversation.peerId && message.recipientId == currentUserId)
-            if (message.conversationId != conversation.id || !validParticipants) {
+            if (!conversation.containsHistory(message.conversationId) || !validParticipants) {
                 return@map DecryptedChatMessage(message, null, verificationFailed = true)
             }
             val publicKeys = keyCache[message.senderId]
@@ -674,7 +676,7 @@ class ChatRepository(context: Context) {
                 ciphertextForSender = message.ciphertextForSender,
                 ciphertextForRecipient = message.ciphertextForRecipient,
                 signature = message.signature
-            ).signatureInput(conversation.id, message.senderId)
+            ).signatureInput(message.conversationId, message.senderId)
             val verified = withContext(Dispatchers.IO) {
                 runCatching {
                     crypto.verify(
@@ -689,7 +691,7 @@ class ChatRepository(context: Context) {
             val isOwnMessage = message.senderId == currentUserId
             val keyVersion = if (isOwnMessage) message.senderKeyVersion else message.recipientKeyVersion
             val encodedCiphertext = if (isOwnMessage) message.ciphertextForSender else message.ciphertextForRecipient
-            val contextInfo = ChatProtocol.context(conversation.id, message.id, message.senderId, message.recipientId)
+            val contextInfo = ChatProtocol.context(message.conversationId, message.id, message.senderId, message.recipientId)
             val plaintext = runCatching {
                 withContext(Dispatchers.IO) {
                     crypto.decrypt(
@@ -701,14 +703,12 @@ class ChatRepository(context: Context) {
                 }.toString(Charsets.UTF_8)
             }.getOrNull()
             if (plaintext == null) return@map DecryptedChatMessage(message, null, verificationFailed = true)
-            if (plaintext.startsWith(CONTENT_PREFIX)) {
-                val content = runCatching { Json.decodeFromString<ChatMessageContent>(plaintext.removePrefix(CONTENT_PREFIX)) }.getOrNull()
-                    ?: return@map DecryptedChatMessage(message, null, verificationFailed = true)
-                if (content.attachmentIds != message.attachmentIds) {
-                    return@map DecryptedChatMessage(message, null, verificationFailed = true)
-                }
-                DecryptedChatMessage(message, content.text, attachmentIds = content.attachmentIds)
-            } else DecryptedChatMessage(message, plaintext)
+            val content = runCatching { ChatProtocol.decodeContent(plaintext) }.getOrNull()
+                ?: return@map DecryptedChatMessage(message, null, verificationFailed = true)
+            if (content.attachmentIds != message.attachmentIds) {
+                return@map DecryptedChatMessage(message, null, verificationFailed = true)
+            }
+            DecryptedChatMessage(message, content.text, attachmentIds = content.attachmentIds, productReply = content.productReply)
         }
     }
 
@@ -744,10 +744,6 @@ class ChatRepository(context: Context) {
         if (response.body<ChatPublicKey>().keyVersion != identity.keyVersion) {
             throw ChatCryptoManager.ChatCryptoException("The chat key was not registered for this account.")
         }
-    }
-
-    private companion object {
-        const val CONTENT_PREFIX = "herebuy-chat-content-v1\n"
     }
 
 }

@@ -100,6 +100,27 @@ class MarketplaceApiTests(unittest.TestCase):
         listing = self.db.get(Listing, self.listing.id)
         self.assertEqual(listing.reserved_quantity, Decimal("0.000"))
 
+    def test_one_chat_can_negotiate_and_reserve_two_different_products(self):
+        first_offer = self.offer().json()
+        second_listing = Listing(id=str(uuid.uuid4()), seller_id=self.users[1].id, title="Pears",
+            category="Produce", price=50, price_minor_units=5_000, currency_code="INR", currency_exponent=2,
+            inventory_quantity=Decimal("4"), reserved_quantity=Decimal("0"), quantity_unit="kg",
+            latitude=12, longitude=77, status="available")
+        self.db.add(second_listing)
+        self.db.commit()
+        thread = self.client.post("/api/v1/chat/conversations", headers=self.headers[0], json={
+            "recipient_id": self.users[1].id, "listing_id": second_listing.id}).json()
+        self.assertEqual(thread["id"], self.conversations[0])
+        second = self.client.post(f"{PREFIX}/{thread['id']}/offers", headers=self.headers[0], json={
+            "idempotency_key": str(uuid.uuid4()), "listing_id": second_listing.id,
+            "quantity": "1", "proposed_total_minor": 4_000})
+        self.assertEqual(second.status_code, 201, second.text)
+        for offer in (first_offer, second.json()):
+            accepted = self.action(thread["id"], f"offers/{offer['id']}/accept", 1)
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            self.assertEqual(accepted.json()["listing_id"], offer["listing_id"])
+        self.assertEqual(len(self.client.get(f"{PREFIX}/{thread['id']}/reservations", headers=self.headers[0]).json()), 2)
+
     def test_zero_offer_total_is_rejected(self):
         response = self.offer(total=0)
         self.assertEqual(response.status_code, 422, response.text)

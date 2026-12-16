@@ -30,4 +30,8 @@ data class NearbyListing(
     val latitude: Double,
     val longitude: Double,
     @SerialName("distance_meters") val distanceMeters: Double
-)
+) {
+    /** Falls back to the major-unit price when an older API omits price_minor_units. */
+    val effectivePriceMinorUnits: Long
+        get() = MarketplaceMoney.resolveMinorUnits(priceMinorUnits, price, currencyExponent) ?: 0L
+}

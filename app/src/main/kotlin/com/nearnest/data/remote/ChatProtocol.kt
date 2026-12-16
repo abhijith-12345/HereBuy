@@ -5,10 +5,32 @@ import com.google.crypto.tink.HybridEncrypt
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.TinkJsonProtoKeysetFormat
 import com.google.crypto.tink.hybrid.HybridConfig
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 
 /** Encryption and canonical protocol bytes, independent of Android key storage. */
 object ChatProtocol {
     init { HybridConfig.register() }
+    private const val CONTENT_PREFIX = "herebuy-chat-content-v1\n"
+    private val contentJson = Json { ignoreUnknownKeys = true }
+
+    fun encodeContent(content: ChatMessageContent): String =
+        if (content.attachmentIds.isEmpty() && content.productReply == null && !content.text.startsWith(CONTENT_PREFIX)) {
+            content.text
+        } else CONTENT_PREFIX + contentJson.encodeToString(content)
+
+    fun decodeContent(plaintext: String): ChatMessageContent =
+        if (plaintext.startsWith(CONTENT_PREFIX)) contentJson.decodeFromString(plaintext.removePrefix(CONTENT_PREFIX))
+        else ChatMessageContent(text = plaintext)
+
+    /** A queued first contact may bind to its first key; existing pins must always match. */
+    fun deliverySafetyNumber(expected: String?, trusted: String?, observed: String): String {
+        if ((expected != null && expected != observed) || (trusted != null && trusted != observed)) {
+            throw java.security.GeneralSecurityException("Chat security changed. Verify the safety number before sending.")
+        }
+        return observed
+    }
 
     fun encrypt(plaintext: ByteArray, publicKeyJson: String, contextInfo: ByteArray): ByteArray =
         TinkJsonProtoKeysetFormat.parseKeysetWithoutSecret(publicKeyJson)

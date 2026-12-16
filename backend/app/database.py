@@ -161,10 +161,9 @@ def migrate_chat_schema() -> None:
                         END)
                     WHERE listing_id IS NOT NULL
                 """))
-            connection.execute(text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_chat_conversation_listing_pair "
-                "ON chat_conversations (buyer_id, seller_id, listing_id)"
-            ))
+            # Product context can change within one user-to-user thread. Legacy rows
+            # stay in place because their IDs are part of encrypted message signatures.
+            connection.execute(text("DROP INDEX IF EXISTS uq_chat_conversation_listing_pair"))
             connection.execute(text(
                 "CREATE INDEX IF NOT EXISTS ix_chat_conversations_participants_updated "
                 "ON chat_conversations (participant_a_id, participant_b_id, updated_at)"
@@ -213,6 +212,18 @@ def migrate_marketplace_schema() -> None:
         return
     numeric_type = "NUMERIC(18,3)"
     with engine.begin() as connection:
+        if "chat_marketplace_offers" in tables:
+            connection.execute(text("DROP INDEX IF EXISTS uq_chat_marketplace_one_pending_offer"))
+            connection.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_chat_pending_offer_product "
+                "ON chat_marketplace_offers (conversation_id, listing_id) WHERE status = 'PENDING'"
+            ))
+        if "product_reservations" in tables:
+            connection.execute(text("DROP INDEX IF EXISTS uq_product_reservations_one_active_conversation"))
+            connection.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_chat_active_reservation_product "
+                "ON product_reservations (conversation_id, listing_id) WHERE status = 'ACTIVE'"
+            ))
         if "listings" in tables:
             columns = {column["name"] for column in inspect(connection).get_columns("listings")}
             definitions = {

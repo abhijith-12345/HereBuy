@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.chat_threads import thread_ids
 from app.dependencies import get_current_user
 from app.inventory import available_quantity, calculated_total_minor, decimal_text, parse_quantity
 from app.marketplace import (
@@ -209,9 +210,11 @@ def _rate_limit_offer(db: Session, user_id: str, now: datetime) -> None:
         raise HTTPException(status_code=429, detail="Too many offers. Try again shortly.", headers={"Retry-After": "60"})
 
 
-def _active_reservation(db: Session, conversation_id: str) -> ProductReservation | None:
+def _active_reservation(db: Session, conversation_id: str, listing_id: str) -> ProductReservation | None:
+    conversation = db.get(ChatConversation, conversation_id)
     return db.scalar(select(ProductReservation).where(
-        ProductReservation.conversation_id == conversation_id,
+        ProductReservation.conversation_id.in_(thread_ids(conversation, db)),
+        ProductReservation.listing_id == listing_id,
         ProductReservation.status == "ACTIVE",
     ))
 
@@ -230,11 +233,11 @@ def get_marketplace_events(
     db: Session = Depends(get_db),
 ) -> MarketplaceEventsResponse:
     conversation = _require_conversation(conversation_id, user, db)
-    changes = _expire_before_request(db, conversation.id, conversation.listing_id)
-    if changes:
-        db.expire_all()
+    ids = thread_ids(conversation, db)
+    for id in ids:
+        _expire_before_request(db, id)
     events = db.scalars(select(ChatMarketplaceEvent)
-        .where(ChatMarketplaceEvent.conversation_id == conversation.id)
+        .where(ChatMarketplaceEvent.conversation_id.in_(ids))
         .order_by(ChatMarketplaceEvent.created_at, ChatMarketplaceEvent.id)).all()
     return MarketplaceEventsResponse(events=[_event_public(event, db) for event in events])
 
@@ -286,16 +289,21 @@ def create_offer(conversation_id: str, payload: MarketplaceOfferCreate,
             requested_quantity = parse_quantity(payload.quantity, existing.quantity_unit)
         except HTTPException:
             raise HTTPException(status_code=409, detail="Idempotency key was already used for a different offer") from None
-        if not _same_offer_request(existing, requested_quantity, payload.proposed_total_minor, conversation_id, None):
+        if (not _same_offer_request(existing, requested_quantity, payload.proposed_total_minor, conversation_id, None)
+                or (payload.listing_id is not None and payload.listing_id != existing.listing_id)):
             raise HTTPException(status_code=409, detail="Idempotency key was already used for a different offer")
         return _offer_public(existing, db)
     _expire_before_request(db, conversation.id, conversation.listing_id)
     conversation = _lock_conversation(db, conversation.id, user)
-    listing = _current_listing(conversation, db)
-    if _active_reservation(db, conversation.id):
+    listing = db.get(Listing, payload.listing_id) if payload.listing_id else _current_listing(conversation, db)
+    if listing is None or listing.status != "available" or listing.seller_id not in (conversation.participant_a_id, conversation.participant_b_id):
+        raise HTTPException(status_code=404, detail="Listing not found in this chat")
+    requested_quantity = parse_quantity(payload.quantity, listing.quantity_unit)
+    if _active_reservation(db, conversation.id, listing.id):
         raise HTTPException(status_code=409, detail="Cancel the active reservation before starting another offer")
     if db.scalar(select(ChatMarketplaceOffer.id).where(
-        ChatMarketplaceOffer.conversation_id == conversation.id,
+        ChatMarketplaceOffer.conversation_id.in_(thread_ids(conversation, db)),
+        ChatMarketplaceOffer.listing_id == listing.id,
         ChatMarketplaceOffer.status == "PENDING",
     )):
         raise HTTPException(status_code=409, detail="A pending offer already exists in this conversation")
@@ -316,7 +324,7 @@ def create_offer(conversation_id: str, payload: MarketplaceOfferCreate,
     except IntegrityError:
         db.rollback()
         existing = _find_existing_idempotent_offer(db, user.id, key)
-        if existing and _same_offer_request(existing, requested_quantity, payload.proposed_total_minor, conversation_id, None):
+        if existing and existing.listing_id == listing.id and _same_offer_request(existing, requested_quantity, payload.proposed_total_minor, conversation_id, None):
             return _offer_public(existing, db)
         raise HTTPException(status_code=409, detail="Offer state changed; refresh and retry") from None
     db.refresh(offer)
@@ -345,6 +353,8 @@ def counter_offer(offer_id: str, conversation_id: str, payload: MarketplaceCount
     previous = db.get(ChatMarketplaceOffer, offer_id)
     if previous is None or previous.conversation_id != conversation.id:
         raise HTTPException(status_code=404, detail="Offer not found")
+    if payload.listing_id is not None and payload.listing_id != previous.listing_id:
+        raise HTTPException(status_code=409, detail="Counteroffer must refer to the original product")
     if previous.recipient_id != user.id:
         raise HTTPException(status_code=403, detail="Only the offer recipient may counter it")
     if previous.status == "COUNTERED" and previous.state_action_idempotency_key == key:
@@ -358,10 +368,12 @@ def counter_offer(offer_id: str, conversation_id: str, payload: MarketplaceCount
         raise HTTPException(status_code=409, detail="Only pending offers can be countered")
     if _utc(previous.expires_at) <= datetime.now(timezone.utc):
         raise HTTPException(status_code=409, detail="This offer has expired")
-    listing = _current_listing(conversation, db)
+    listing = db.get(Listing, previous.listing_id) if previous.listing_id else None
+    if listing is None or listing.status != "available":
+        raise HTTPException(status_code=409, detail="This listing is no longer available")
     if previous.quantity_unit != listing.quantity_unit:
         raise HTTPException(status_code=409, detail="Listing unit changed; refresh this offer before countering")
-    if _active_reservation(db, conversation.id):
+    if _active_reservation(db, conversation.id, listing.id):
         raise HTTPException(status_code=409, detail="An active reservation already exists")
     quantity = parse_quantity(payload.quantity, listing.quantity_unit)
     if quantity > available_quantity(listing):
@@ -466,8 +478,8 @@ def accept_offer(offer_id: str, conversation_id: str, payload: MarketplaceAction
     if offer.quantity_unit != listing.quantity_unit:
         raise HTTPException(status_code=409, detail="Listing unit changed; this offer can no longer be accepted")
     participants = {conversation.participant_a_id, conversation.participant_b_id}
-    seller_id = conversation.seller_id or listing.seller_id
-    buyer_id = conversation.buyer_id
+    seller_id = listing.seller_id
+    buyer_id = next((id for id in participants if id != seller_id), None)
     if listing.seller_id != seller_id or buyer_id is None or buyer_id == seller_id or {offer.creator_id, offer.recipient_id} != {buyer_id, seller_id}:
         raise HTTPException(status_code=409, detail="Offer no longer matches this listing conversation")
     if offer.creator_id not in participants or offer.recipient_id not in participants:
@@ -476,7 +488,7 @@ def accept_offer(offer_id: str, conversation_id: str, payload: MarketplaceAction
         raise HTTPException(status_code=409, detail="Offer no longer matches this listing")
     if db.scalar(select(ProductReservation.id).where(ProductReservation.offer_id == offer.id)):
         raise HTTPException(status_code=409, detail="This offer already has a reservation")
-    if _active_reservation(db, conversation.id):
+    if _active_reservation(db, conversation.id, listing.id):
         raise HTTPException(status_code=409, detail="This conversation already has an active reservation")
     if offer.quantity > available_quantity(listing):
         raise HTTPException(status_code=409, detail="Insufficient unreserved inventory")
