@@ -34,3 +34,7 @@ backend/data/*.db-*
 *.7z
 *.blend1
 artwork/
+# Large local build and animation source exports
+*.apk
+/HereBuy_Opening.blend
+/herebuy_animation/
