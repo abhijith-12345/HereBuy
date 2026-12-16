@@ -121,3 +121,88 @@ class PushDeviceRegistration(BaseModel):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
     radius_meters: int = Field(default=5_000, ge=1_000, le=100_000)
+
+
+class ChatKeyRegistration(BaseModel):
+    """Validates client-generated public keys used for encrypted chat."""
+    key_version: int = Field(ge=1, le=1_000_000)
+    encryption_public_key: str = Field(min_length=32, max_length=8_192)
+    signing_public_key: str = Field(min_length=32, max_length=1_024)
+
+
+class ChatPublicKeyResponse(BaseModel):
+    """Public key bundle; this response contains no private key material."""
+    model_config = ConfigDict(from_attributes=True)
+
+    key_version: int
+    encryption_public_key: str
+    signing_public_key: str
+    created_at: datetime
+
+
+class ChatKeyListResponse(BaseModel):
+    """Public key history for one account, used to decrypt and verify old messages."""
+    user_id: str
+    keys: list[ChatPublicKeyResponse]
+
+
+class ChatUserLookup(BaseModel):
+    """Looks up a public HereBuy username without exposing email or phone details."""
+    username: Username
+
+
+class ChatUserPublic(BaseModel):
+    """Minimal profile fields shown in direct chat."""
+    id: str
+    username: str | None
+    display_name: str
+
+
+class ChatConversationCreate(BaseModel):
+    """Starts a direct conversation, optionally tied to a marketplace listing."""
+    recipient_id: str = Field(min_length=36, max_length=36)
+    listing_id: str | None = Field(default=None, min_length=36, max_length=36)
+
+
+class ChatConversationPublic(BaseModel):
+    """Conversation metadata and the other participant's public display name."""
+    id: str
+    peer_id: str
+    peer_username: str | None
+    peer_display_name: str
+    listing_id: str | None
+    listing_title: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChatMessageCreate(BaseModel):
+    """Validates ciphertext envelopes addressed to sender and recipient."""
+    id: str = Field(min_length=36, max_length=36)
+    recipient_id: str = Field(min_length=36, max_length=36)
+    sender_key_version: int = Field(ge=1, le=1_000_000)
+    recipient_key_version: int = Field(ge=1, le=1_000_000)
+    ciphertext_for_sender: str = Field(min_length=32, max_length=16_384)
+    ciphertext_for_recipient: str = Field(min_length=32, max_length=16_384)
+    signature: str = Field(min_length=32, max_length=1_024)
+
+
+class ChatMessagePublic(BaseModel):
+    """A signed ciphertext record; it deliberately has no plaintext field."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    conversation_id: str
+    sender_id: str
+    recipient_id: str
+    sender_key_version: int
+    recipient_key_version: int
+    ciphertext_for_sender: str
+    ciphertext_for_recipient: str
+    signature: str
+    created_at: datetime
+
+
+class ChatMessagesResponse(BaseModel):
+    """Messages after an optional cursor, in chronological order."""
+    messages: list[ChatMessagePublic]

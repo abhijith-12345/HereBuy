@@ -74,6 +74,7 @@ class MapScreen(private val activity: Activity) {
         minimumFractionDigits = 0
     }
     var onMapBearingChanged: ((Float) -> Unit)? = null
+    var onStartChatWithSeller: ((sellerId: String, listingId: String) -> Unit)? = null
 
     /** Builds and returns this component's Android view hierarchy. */
     fun createView(savedInstanceState: Bundle?): View {
@@ -414,8 +415,12 @@ class MapScreen(private val activity: Activity) {
             .create()
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
-            isEnabled = false
-            contentDescription = "Enquire. Seller messaging is unavailable."
+            isEnabled = true
+            contentDescription = "Enquire with seller"
+            setOnClickListener {
+                dialog.dismiss()
+                onStartChatWithSeller?.invoke(listing.sellerId, listing.id)
+            }
         }
         val photoJob = listingsScope.launch {
             for ((source, preview) in photos) {

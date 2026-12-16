@@ -84,3 +84,52 @@ class PushDevice(Base):
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     radius_meters: Mapped[int] = mapped_column(Integer, default=5_000, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ChatPublicKey(Base):
+    """Stores a client's public chat keys; private keys never reach the API."""
+    __tablename__ = "chat_public_keys"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    key_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    encryption_public_key: Mapped[str] = mapped_column(Text, nullable=False)
+    signing_public_key: Mapped[str] = mapped_column(String(1024), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ChatConversation(Base):
+    """Stores a direct-chat relationship and its non-sensitive marketplace context."""
+    __tablename__ = "chat_conversations"
+    __table_args__ = (
+        Index("uq_chat_conversations_key", "conversation_key", unique=True),
+        Index("ix_chat_conversations_participant_a", "participant_a_id"),
+        Index("ix_chat_conversations_participant_b", "participant_b_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    conversation_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    participant_a_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    participant_b_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    listing_id: Mapped[str | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ChatMessage(Base):
+    """Stores signed ciphertext envelopes only; the server never receives message text."""
+    __tablename__ = "chat_messages"
+    __table_args__ = (
+        Index("ix_chat_messages_conversation_created", "conversation_id", "created_at", "id"),
+        Index("ix_chat_messages_recipient_created", "recipient_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    sender_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    recipient_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    sender_key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    recipient_key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    ciphertext_for_sender: Mapped[str] = mapped_column(Text, nullable=False)
+    ciphertext_for_recipient: Mapped[str] = mapped_column(Text, nullable=False)
+    signature: Mapped[str] = mapped_column(String(1024), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

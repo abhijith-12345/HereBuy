@@ -21,3 +21,5 @@ On Windows, connect one authorized Android device and double-click `build-and-la
 For an Android emulator, use `http://10.0.2.2:8001/api/v1`. For a phone without USB port forwarding, run `ngrok http 8001` and use the HTTPS forwarding address followed by `/api/v1` as `API_BASE_URL`.
 
 The Android sign-in screen accepts a phone number or email and password. Passwords are hashed by the API; authenticated app requests carry a signed bearer JWT.
+
+The Chat tab supports direct messages and enquiries from listing details. Android encrypts message text before sending it to the API; the backend stores ciphertext, public keys, and conversation metadata, but never message plaintext or private keys. See [backend/README.md](backend/README.md#end-to-end-encrypted-chat) for the protocol and its current key-recovery and forward-secrecy limits.

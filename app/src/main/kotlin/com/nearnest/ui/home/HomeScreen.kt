@@ -59,6 +59,10 @@ class HomeScreen(
     private var activeSellView: View? = null
     private var activeMyListingsScreen: MyListingsScreen? = null
     private var activeMyListingsView: View? = null
+    private var chatScreen: ChatScreen? = null
+    private var chatView: View? = null
+    private var contentTopInset = 0
+    private var contentBottomInset = 0
     private var notificationsScreen: ListingNotificationsScreen? = null
     private var alertPollingJob: Job? = null
     private var notificationBadgeUpdater: ((Int) -> Unit)? = null
@@ -109,6 +113,8 @@ class HomeScreen(
             activeMyListingsView = null
             profileView.visibility = View.GONE
             alertsView.visibility = View.GONE
+            chatView?.visibility = View.GONE
+            chatScreen?.setVisible(false)
             mapContent.visibility = View.VISIBLE
             mapControls.forEach { it.visibility = View.VISIBLE }
             navigationBar.visibility = View.VISIBLE
@@ -124,6 +130,8 @@ class HomeScreen(
             activeSellView = null
             profileView.visibility = View.GONE
             alertsView.visibility = View.GONE
+            chatView?.visibility = View.GONE
+            chatScreen?.setVisible(false)
             mapContent.visibility = if (returnToMyListings) View.GONE else View.VISIBLE
             mapControls.forEach { it.visibility = if (returnToMyListings) View.GONE else View.VISIBLE }
             activeMyListingsView?.visibility = if (returnToMyListings) View.VISIBLE else View.GONE
@@ -139,6 +147,8 @@ class HomeScreen(
             if (activeSellScreen != null) return
             sellOpenedFromMyListings = fromMyListings
             profileView.visibility = View.GONE
+            chatView?.visibility = View.GONE
+            chatScreen?.setVisible(false)
             mapContent.visibility = View.GONE
             mapControls.forEach { it.visibility = View.GONE }
             navigationBar.visibility = View.GONE
@@ -179,6 +189,8 @@ class HomeScreen(
             } else {
                 profileView.visibility = View.GONE
                 alertsView.visibility = View.GONE
+                chatView?.visibility = View.GONE
+                chatScreen?.setVisible(false)
                 mapContent.visibility = View.GONE
                 mapControls.forEach { it.visibility = View.GONE }
                 navigationBar.visibility = View.GONE
@@ -196,6 +208,8 @@ class HomeScreen(
             selectedDestination = destination
             when (destination) {
                 BottomNavBar.Destination.PROFILE -> {
+                    chatScreen?.setVisible(false)
+                    chatView?.visibility = View.GONE
                     alertsView.visibility = View.GONE
                     profileScreen.refresh()
                     mapContent.visibility = View.GONE
@@ -203,12 +217,16 @@ class HomeScreen(
                     profileView.visibility = View.VISIBLE
                 }
                 BottomNavBar.Destination.HOME -> {
+                    chatScreen?.setVisible(false)
+                    chatView?.visibility = View.GONE
                     alertsView.visibility = View.GONE
                     profileView.visibility = View.GONE
                     mapContent.visibility = View.VISIBLE
                     mapControls.forEach { it.visibility = View.VISIBLE }
                 }
                 BottomNavBar.Destination.NOTIFICATIONS -> {
+                    chatScreen?.setVisible(false)
+                    chatView?.visibility = View.GONE
                     profileView.visibility = View.GONE
                     mapContent.visibility = View.GONE
                     mapControls.forEach { it.visibility = View.GONE }
@@ -219,9 +237,20 @@ class HomeScreen(
                 BottomNavBar.Destination.CHAT -> {
                     alertsView.visibility = View.GONE
                     profileView.visibility = View.GONE
-                    mapContent.visibility = View.VISIBLE
-                    mapControls.forEach { it.visibility = View.VISIBLE }
-                    Toast.makeText(activity, "Coming soon", Toast.LENGTH_SHORT).show()
+                    mapContent.visibility = View.GONE
+                    mapControls.forEach { it.visibility = View.GONE }
+                    if (chatScreen == null) {
+                        chatScreen = ChatScreen(activity, currentUser)
+                        chatView = chatScreen?.createView()?.apply {
+                            setPadding(0, contentTopInset, 0, contentBottomInset + dp(navigationBar.preferredHeightDp))
+                            clipToPadding = false
+                        }
+                        chatView?.let { view ->
+                            root.addView(view, root.indexOfChild(navigationBar), FrameLayout.LayoutParams(-1, -1))
+                        }
+                    }
+                    chatView?.visibility = View.VISIBLE
+                    chatScreen?.setVisible(true)
                 }
             }
         }, onMyItemsClick = { showMyListings() })
@@ -350,6 +379,14 @@ class HomeScreen(
             navigationBar,
             FrameLayout.LayoutParams(-1, dp(navigationBar.preferredHeightDp), Gravity.BOTTOM)
         )
+        mapScreen.onStartChatWithSeller = { sellerId, listingId ->
+            if (sellerId == currentUser.id) {
+                Toast.makeText(activity, "This is your listing.", Toast.LENGTH_SHORT).show()
+            } else {
+                navigationBar.selectDestination(BottomNavBar.Destination.CHAT)
+                chatScreen?.startConversationWithUser(sellerId, listingId)
+            }
+        }
         root.setOnApplyWindowInsetsListener { _, insets ->
             val (topInset, bottomInset) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val systemBars = insets.getInsets(WindowInsets.Type.systemBars())
@@ -357,6 +394,8 @@ class HomeScreen(
             } else {
                 insets.systemWindowInsetTop to insets.systemWindowInsetBottom
             }
+            contentTopInset = topInset
+            contentBottomInset = bottomInset
 
             val searchLayout = searchBar.layoutParams as FrameLayout.LayoutParams
             searchLayout.topMargin = topInset + dp(searchTopOffsetDp)
@@ -378,6 +417,7 @@ class HomeScreen(
             alertsView.setPadding(0, topInset, 0, bottomInset)
             activeSellView?.setPadding(0, topInset, 0, bottomInset)
             activeMyListingsView?.setPadding(0, topInset, 0, bottomInset)
+            chatView?.setPadding(0, topInset, 0, bottomInset + dp(navigationBar.preferredHeightDp))
 
             mapScreen.setBottomObstructionPx(bottomInset + dp(gpsBottomMarginDp))
             insets
@@ -397,6 +437,7 @@ class HomeScreen(
                     closeMyListings()
                     true
                 }
+                selectedDestination == BottomNavBar.Destination.CHAT && chatScreen?.handleBackPressed() == true -> true
                 selectedDestination != BottomNavBar.Destination.HOME -> {
                     navigationBar.selectDestination(BottomNavBar.Destination.HOME)
                     true
@@ -434,6 +475,7 @@ class HomeScreen(
         hasResumed = true
         mapScreen.onResume()
         activePicker?.onResume()
+        chatScreen?.onResume()
         startAlertPolling()
     }
 
@@ -442,6 +484,7 @@ class HomeScreen(
         hasResumed = false
         alertPollingJob?.cancel()
         alertPollingJob = null
+        chatScreen?.onPause()
         activePicker?.onPause()
         mapScreen.onPause()
     }
@@ -465,6 +508,8 @@ class HomeScreen(
         alertPollingJob?.cancel()
         alertScope.coroutineContext[Job]?.cancel()
         notificationBadgeUpdater = null
+        chatScreen?.onPause()
+        chatScreen?.onDestroy()
         activePicker?.onDestroy()
         activeSellScreen?.onDestroy()
         activeMyListingsScreen?.onDestroy()
