@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app.config import DATABASE_URL
@@ -14,6 +14,11 @@ if DATABASE_URL.startswith("sqlite:"):
         DATABASE_URL,
         connect_args={"check_same_thread": False},
     )
+
+    @event.listens_for(engine, "connect")
+    def enable_sqlite_constraints(connection, _):
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA busy_timeout=5000")
 else:
     engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 
@@ -72,6 +77,7 @@ def prepare_development_schema() -> None:
                 raw.rollback()
                 raise
             finally:
+                raw.cursor().execute("PRAGMA foreign_keys=ON")
                 raw.close()
         # Ensure legacy schemas also have the lookup/uniqueness indexes expected by the model.
         with engine.begin() as connection:
@@ -115,6 +121,137 @@ def prepare_development_schema() -> None:
             connection.execute(text(
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_signup_verifications_username ON signup_verifications (username)"
             ))
+
+
+def migrate_chat_schema() -> None:
+    """Adds Phase 1/2 chat columns and lookup indexes to existing databases."""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if not tables:
+        return
+
+    dialect = engine.dialect.name
+    timestamp_type = "TIMESTAMP WITH TIME ZONE" if dialect == "postgresql" else "DATETIME"
+    with engine.begin() as connection:
+        if "users" in tables:
+            columns = {column["name"]: column for column in inspect(connection).get_columns("users")}
+            if "hide_presence" not in columns:
+                connection.execute(text("ALTER TABLE users ADD COLUMN hide_presence BOOLEAN NOT NULL DEFAULT FALSE"))
+            if "last_seen_at" not in columns:
+                connection.execute(text(f"ALTER TABLE users ADD COLUMN last_seen_at {timestamp_type} NULL"))
+        if "chat_conversations" in tables:
+            columns = {column["name"] for column in inspect(connection).get_columns("chat_conversations")}
+            for name in ("buyer_id", "seller_id"):
+                if name not in columns:
+                    connection.execute(text(
+                        f"ALTER TABLE chat_conversations ADD COLUMN {name} VARCHAR(36) "
+                        "REFERENCES users(id) ON DELETE CASCADE"
+                    ))
+            if "listings" in tables:
+                connection.execute(text("""
+                    UPDATE chat_conversations
+                    SET seller_id = COALESCE(seller_id, (
+                            SELECT listings.seller_id FROM listings WHERE listings.id = chat_conversations.listing_id
+                        )),
+                        buyer_id = COALESCE(buyer_id, CASE
+                            WHEN participant_a_id = (
+                                SELECT listings.seller_id FROM listings WHERE listings.id = chat_conversations.listing_id
+                            ) THEN participant_b_id
+                            ELSE participant_a_id
+                        END)
+                    WHERE listing_id IS NOT NULL
+                """))
+            connection.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_chat_conversation_listing_pair "
+                "ON chat_conversations (buyer_id, seller_id, listing_id)"
+            ))
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_chat_conversations_participants_updated "
+                "ON chat_conversations (participant_a_id, participant_b_id, updated_at)"
+            ))
+
+        if "chat_messages" in tables:
+            columns = {column["name"] for column in inspect(connection).get_columns("chat_messages")}
+            if "attachment_ids" not in columns:
+                default = "JSON NOT NULL DEFAULT '[]'" if dialect == "sqlite" else "JSON NOT NULL DEFAULT '[]'::json"
+                connection.execute(text(f"ALTER TABLE chat_messages ADD COLUMN attachment_ids {default}"))
+            if "delivered_at" not in columns:
+                connection.execute(text(f"ALTER TABLE chat_messages ADD COLUMN delivered_at {timestamp_type} NULL"))
+            if "read_at" not in columns:
+                connection.execute(text(f"ALTER TABLE chat_messages ADD COLUMN read_at {timestamp_type} NULL"))
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_chat_messages_sender_created "
+                "ON chat_messages (sender_id, created_at)"
+            ))
+
+        if "chat_attachments" in tables:
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_chat_attachments_conversation_created "
+                "ON chat_attachments (conversation_id, created_at)"
+            ))
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_chat_attachments_recipient "
+                "ON chat_attachments (recipient_id)"
+            ))
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_chat_attachments_sender_created "
+                "ON chat_attachments (sender_id, created_at)"
+            ))
+
+        if "push_devices" in tables:
+            columns = {column["name"] for column in inspect(connection).get_columns("push_devices")}
+            if "show_chat_previews" not in columns:
+                default = "BOOLEAN NOT NULL DEFAULT FALSE" if dialect == "postgresql" else "BOOLEAN NOT NULL DEFAULT 0"
+                connection.execute(text(f"ALTER TABLE push_devices ADD COLUMN show_chat_previews {default}"))
+
+
+def migrate_marketplace_schema() -> None:
+    """Adds reservation inventory columns to existing listings without rebuilding user data."""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if not tables:
+        return
+    numeric_type = "NUMERIC(18,3)"
+    with engine.begin() as connection:
+        if "listings" in tables:
+            columns = {column["name"] for column in inspect(connection).get_columns("listings")}
+            definitions = {
+                "price_minor_units": "BIGINT NULL",
+                "currency_code": "VARCHAR(3) NOT NULL DEFAULT 'INR'",
+                "currency_exponent": "INTEGER NOT NULL DEFAULT 2",
+                "inventory_quantity": f"{numeric_type} NOT NULL DEFAULT 1.000",
+                "reserved_quantity": f"{numeric_type} NOT NULL DEFAULT 0.000",
+                "quantity_unit": "VARCHAR(16) NOT NULL DEFAULT 'piece'",
+                "inventory_version": "INTEGER NOT NULL DEFAULT 0",
+            }
+            for name, definition in definitions.items():
+                if name not in columns:
+                    connection.execute(text(f"ALTER TABLE listings ADD COLUMN {name} {definition}"))
+            # Phase 1 listings had only a major-unit float price and no quantity. Preserve the
+            # value as integer minor units and treat each historical listing as one piece.
+            connection.execute(text(
+                "UPDATE listings SET price_minor_units = CAST(ROUND(price * 100) AS BIGINT) "
+                "WHERE price_minor_units IS NULL"
+            ))
+        if "chat_conversations" in tables:
+            columns = {column["name"] for column in inspect(connection).get_columns("chat_conversations")}
+            if "marketplace_version" not in columns:
+                connection.execute(text(
+                    "ALTER TABLE chat_conversations ADD COLUMN marketplace_version INTEGER NOT NULL DEFAULT 0"
+                ))
+
+
+def migrate_pickup_schema() -> None:
+    """Creates the Phase 3B tables additively; no existing marketplace rows are rewritten."""
+    names = (
+        "pickup_appointments",
+        "reservation_extension_requests",
+        "shared_pickup_locations",
+        "pickup_reminders",
+    )
+    tables = [Base.metadata.tables[name] for name in names if name in Base.metadata.tables]
+    if tables:
+        Base.metadata.create_all(bind=engine, tables=tables, checkfirst=True)
 
 
 def get_db():

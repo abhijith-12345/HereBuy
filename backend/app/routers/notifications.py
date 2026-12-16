@@ -27,6 +27,7 @@ def register_device(
         device.latitude = payload.latitude
         device.longitude = payload.longitude
     device.radius_meters = payload.radius_meters
+    device.show_chat_previews = payload.show_chat_previews
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

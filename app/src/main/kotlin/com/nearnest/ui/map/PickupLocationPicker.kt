@@ -4,6 +4,8 @@
 package com.nearnest.ui.map
 
 import android.app.Activity
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -17,11 +19,16 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.ActivityCompat
 import com.nearnest.R
+import com.nearnest.data.remote.PickupLocationPolicy
+import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.MapLibreMap
 
 /** Implements the seller pickup-point map picker. */
 
@@ -36,6 +43,7 @@ class PickupLocationPicker(
 ) {
     private lateinit var mapView: MapView
     private var selectedPoint: PickupPoint? = null
+    private var activeMap: MapLibreMap? = null
     private var destroyed = false
 
     /** Builds and returns this component's Android view hierarchy. */
@@ -81,6 +89,13 @@ class PickupLocationPicker(
             textSize = 13f
             setTextColor(Color.rgb(80, 98, 114))
         })
+        val currentLocationButton = Button(activity).apply {
+            text = "Use my current location"
+            isAllCaps = false
+            setTextColor(Color.rgb(20, 122, 67))
+            setOnClickListener { moveToCurrentLocation() }
+        }
+        footer.addView(currentLocationButton, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(6) })
         val actions = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -122,6 +137,7 @@ class PickupLocationPicker(
         }
 
         mapView.getMapAsync { map ->
+            activeMap = map
             map.uiSettings.isCompassEnabled = false
             map.setStyle("asset://map/nearnest-map-style.json") {
                 val start = initialPoint ?: PickupPoint(12.9716, 77.5946)
@@ -165,6 +181,41 @@ class PickupLocationPicker(
         }
     }
 
+    /** Handles the one-time foreground location permission result for the explicit location button. */
+    fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
+        if (requestCode != REQUEST_PICKUP_LOCATION) return
+        if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) moveToCurrentLocation()
+        else Toast.makeText(activity, "Location permission was denied. Move the map to choose a pickup spot.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun moveToCurrentLocation() {
+        val fine = activity.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = activity.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!PickupLocationPolicy.hasForegroundPermission(fine, coarse)) {
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                REQUEST_PICKUP_LOCATION
+            )
+            return
+        }
+        try {
+            val manager = activity.getSystemService(Activity.LOCATION_SERVICE) as android.location.LocationManager
+            val location = listOf(android.location.LocationManager.NETWORK_PROVIDER, android.location.LocationManager.GPS_PROVIDER)
+                .mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
+                .maxByOrNull { it.time }
+            if (location == null) {
+                Toast.makeText(activity, "Current location is not available yet. Move the map to choose a spot.", Toast.LENGTH_LONG).show()
+                return
+            }
+            val point = PickupPoint(location.latitude, location.longitude)
+            selectedPoint = point
+            activeMap?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(point.latitude, point.longitude), 16.0))
+        } catch (_: SecurityException) {
+            Toast.makeText(activity, "Location permission was denied. Move the map to choose a pickup spot.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     /** Creates the shared rounded card background. */
     private fun roundedCard() = GradientDrawable().apply {
         setColor(Color.WHITE)
@@ -174,6 +225,8 @@ class PickupLocationPicker(
 
     /** Converts a density-independent pixel value to screen pixels. */
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()
+
+    companion object { const val REQUEST_PICKUP_LOCATION = 8702 }
 
     /** Implements the seller pickup-point map picker. */
 

@@ -4,7 +4,9 @@ import logging
 import os
 from pathlib import Path
 
-from app.models import Listing, PushDevice, User
+from app.models import ChatConversation, ChatMessage, Listing, PushDevice, User
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 logger = logging.getLogger("herebuy.push")
 _firebase_app = None
@@ -52,8 +54,8 @@ def notify_nearby_users(listing: Listing, seller: User, devices: list[PushDevice
         distance = distance_meters(device.latitude, device.longitude, listing.latitude, listing.longitude)
         if distance > device.radius_meters:
             continue
-        distance_km = distance / 1_000
-        body = f"{listing.title} was posted {distance_km:.1f} km away."
+        approximate_distance_km = round(distance / 500) * 0.5
+        body = f"{listing.title} was posted approximately {approximate_distance_km:.1f} km away."
         message = messaging.Message(
             token=device.token,
             data={"title": "New nearby product", "body": body, "listing_id": listing.id},
@@ -63,3 +65,86 @@ def notify_nearby_users(listing: Listing, seller: User, devices: list[PushDevice
             messaging.send(message, app=_firebase_app)
         except Exception:
             logger.exception("Could not send nearby listing push")
+
+
+def notify_chat_message(
+    message_record: ChatMessage,
+    conversation: ChatConversation,
+    sender: User,
+    recipient: User | None,
+    listing: Listing | None,
+    db: Session,
+) -> None:
+    """Sends data-only chat alerts after a message is committed; never includes message content."""
+    if recipient is None or recipient.id == sender.id:
+        return
+    messaging = _messaging_module()
+    if messaging is None:
+        return
+
+    devices = db.scalars(select(PushDevice).where(PushDevice.user_id == recipient.id)).all()
+    for device in devices:
+        if device.user_id == sender.id:
+            continue
+        title = "New message"
+        body = "You have a new encrypted message."
+        if device.show_chat_previews:
+            title = sender.display_name
+            context = f" about {listing.title}" if listing is not None else ""
+            body = f"New message{context}."
+        push = messaging.Message(
+            token=device.token,
+            data={
+                "kind": "chat",
+                "title": title,
+                "body": body,
+                "conversation_id": conversation.id,
+                "message_id": message_record.id,
+            },
+            android=messaging.AndroidConfig(priority="high"),
+        )
+        try:
+            messaging.send(push, app=_firebase_app)
+        except Exception:
+            logger.exception("Could not send chat push")
+
+
+def notify_marketplace_event(db: Session, conversation_id: str, event_type: str, event_id: str) -> None:
+    """Alerts both enquiry participants with opaque identifiers and no offer notes or coordinates."""
+    messaging = _messaging_module()
+    if messaging is None:
+        return
+    conversation = db.get(ChatConversation, conversation_id)
+    if conversation is None:
+        return
+    devices = db.scalars(select(PushDevice).where(
+        PushDevice.user_id.in_((conversation.participant_a_id, conversation.participant_b_id))
+    )).all()
+    title = "Marketplace update"
+    body = "There is an update to an offer or reservation in your chat."
+    if event_type.startswith("PICKUP_REMINDER"):
+        title, body = "Pickup reminder", "You have an upcoming pickup in your chat."
+    elif event_type.startswith("PICKUP_LOCATION"):
+        title, body = "Pickup location update", "A pickup location was shared or changed in your chat."
+    elif event_type.startswith("PICKUP_"):
+        title, body = "Pickup schedule update", "There is an update to a pickup proposal in your chat."
+    elif event_type.startswith("RESERVATION_EXTENSION"):
+        title, body = "Reservation update", "There is an update to a reservation extension request."
+    push_kind = "marketplace"
+    for device in devices:
+        push = messaging.Message(
+            token=device.token,
+            data={
+                "kind": push_kind,
+                "title": title,
+                "body": body,
+                "conversation_id": conversation.id,
+                "event_type": event_type,
+                "event_id": event_id,
+            },
+            android=messaging.AndroidConfig(priority="high"),
+        )
+        try:
+            messaging.send(push, app=_firebase_app)
+        except Exception:
+            logger.exception("Could not send marketplace event push")

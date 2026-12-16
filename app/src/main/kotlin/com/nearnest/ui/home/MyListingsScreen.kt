@@ -15,6 +15,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.nearnest.data.remote.AuthRepository
 import com.nearnest.data.remote.ListingItem
+import com.nearnest.data.remote.MarketplaceMoney
 import com.nearnest.data.remote.MyListingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +23,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
-/** Implements the seller posted-items screen. */
+/** Implements the selling hub, showing the user's listings and an action to sell another item. */
 
 class MyListingsScreen(
     private val activity: Activity,
@@ -39,33 +40,47 @@ class MyListingsScreen(
     fun createView(): View {
         val page = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(241, 247, 241))
+            setBackgroundColor(Color.rgb(246, 248, 246))
         }
         val header = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(18), dp(20), dp(14))
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(18))
             setBackgroundColor(Color.WHITE)
         }
-        header.addView(TextView(activity).apply {
-            text = "My posted items"
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        headerRow.addView(TextView(activity).apply {
+            text = "Your listings"
             textSize = 22f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(24, 67, 42))
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(TextView(activity).apply {
+        headerRow.addView(TextView(activity).apply {
             text = "Back"
             textSize = 14f
             setTextColor(Color.rgb(24, 130, 91))
-            setPadding(dp(12), dp(10), 0, dp(10))
+            setPadding(dp(12), dp(10), dp(4), dp(10))
             setOnClickListener { onClose() }
+        })
+        header.addView(headerRow)
+        header.addView(TextView(activity).apply {
+            text = "Manage the items you're offering to your neighborhood."
+            textSize = 14f
+            setTextColor(Color.rgb(99, 112, 103))
+            setPadding(0, dp(5), dp(38), 0)
         })
         page.addView(header, LinearLayout.LayoutParams(-1, -2))
 
         addButton = Button(activity).apply {
-            text = "Sell a new item"
+            text = "Sell an item"
             setTextColor(Color.WHITE)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(20, 122, 67))
+            backgroundTintList = null
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(20, 122, 67))
+                cornerRadius = dp(14).toFloat()
+            }
             setOnClickListener { onSellNew() }
         }
         status = TextView(activity).apply {
@@ -99,12 +114,12 @@ class MyListingsScreen(
     /** Loads remote data and updates the screen's loading, error, and result states. */
     private fun load() {
         if (!::status.isInitialized) return
-        status.text = "Loading your posted items…"
+        status.text = "Loading your listings..."
         content.removeAllViews()
         addButton.isEnabled = false
         val token = AuthRepository(activity).getAccessToken()
         if (token.isNullOrBlank()) {
-            status.text = "Please sign in again to view your items."
+            status.text = "Please sign in again to view your listings."
             addButton.isEnabled = true
             return
         }
@@ -113,7 +128,7 @@ class MyListingsScreen(
                 val listings = repository.getMine(token)
                 render(listings)
             } catch (error: Exception) {
-                status.text = error.localizedMessage ?: "Could not load your items. Tap to retry."
+                status.text = error.localizedMessage ?: "Could not load your listings. Tap to retry."
                 status.setOnClickListener { load() }
             } finally {
                 addButton.isEnabled = true
@@ -125,10 +140,10 @@ class MyListingsScreen(
     private fun render(listings: List<ListingItem>) {
         status.setOnClickListener(null)
         if (listings.isEmpty()) {
-            status.text = "You haven't posted any items yet. Sell your first item to see it here."
+            status.text = "No listings yet. Sell an item and it'll appear here for you to manage."
             return
         }
-        status.text = "${listings.size} ${if (listings.size == 1) "item" else "items"} posted"
+        status.text = "${listings.size} ${if (listings.size == 1) "listing" else "listings"}"
         listings.forEach { listing ->
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -139,17 +154,47 @@ class MyListingsScreen(
                     setStroke(dp(1), Color.rgb(226, 232, 237))
                 }
             }
-            card.addView(TextView(activity).apply {
+            val titleRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            titleRow.addView(TextView(activity).apply {
                 text = listing.title
                 textSize = 17f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.rgb(24, 67, 42))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            val state = when (listing.status.lowercase()) {
+                "available" -> "For sale"
+                "reserved" -> "Reserved"
+                "sold" -> "Sold"
+                "unavailable" -> "Currently unavailable"
+                else -> listing.status.replaceFirstChar { it.uppercase() }
+            }
+            titleRow.addView(TextView(activity).apply {
+                text = state
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.rgb(24, 105, 60))
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(232, 244, 234))
+                    cornerRadius = dp(20).toFloat()
+                }
+            })
+            card.addView(titleRow)
+            card.addView(TextView(activity).apply {
+                text = "${MarketplaceMoney.formatMinor(listing.priceMinorUnits, listing.currencyCode, listing.currencyExponent)} / ${listing.quantityUnit}  ·  ${listing.category}"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.rgb(24, 130, 91))
+                setPadding(0, dp(7), 0, 0)
             })
             card.addView(TextView(activity).apply {
-                text = "₹${"%.2f".format(listing.price)}  ·  ${listing.category}  ·  ${listing.status}"
-                textSize = 14f
-                setTextColor(Color.rgb(24, 130, 91))
-                setPadding(0, dp(6), 0, 0)
+                text = "${MarketplaceMoney.formatQuantity(listing.availableQuantity, listing.quantityUnit)} available of ${MarketplaceMoney.formatQuantity(listing.inventoryQuantity, listing.quantityUnit)}"
+                textSize = 13f
+                setTextColor(Color.rgb(83, 101, 117))
+                setPadding(0, dp(4), 0, 0)
             })
             if (listing.description.isNotBlank()) card.addView(TextView(activity).apply {
                 text = listing.description

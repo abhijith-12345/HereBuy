@@ -2,16 +2,18 @@
 
 import math
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models import Listing, PushDevice, User
+from app.models import ChatMarketplaceOffer, Listing, PushDevice, User
+from app.inventory import listing_public, parse_quantity, price_to_minor_units
 from app.push_notifications import notify_nearby_users
-from app.schemas import ListingAlertsResponse, ListingCreate, ListingPublic, ListingUpdate, NearbyListing
+from app.schemas import ListingAlertsResponse, ListingCreate, ListingPublic, ListingUpdate, NearbyListing, ReservationPrivatePickupPoint
 
 
 router = APIRouter(prefix="/listings", tags=["listings"])
@@ -48,8 +50,8 @@ def get_nearby_listings(
     for listing in candidates:
         distance = distance_meters(latitude, longitude, listing.latitude, listing.longitude)
         if distance <= radius_meters:
-            item = ListingPublic.model_validate(listing).model_dump()
-            nearby.append(NearbyListing(**item, distance_meters=round(distance, 1)))
+            item = listing_public(listing).model_dump()
+            nearby.append(NearbyListing(**item, distance_meters=round(distance / 500) * 500))
     nearby.sort(key=lambda item: item.distance_meters)
     return nearby[:limit]
 
@@ -72,30 +74,37 @@ def get_listings_in_viewport(
             detail="Viewport south latitude must not exceed north latitude.",
         )
 
-    longitude_filter = (
-        and_(Listing.longitude >= west, Listing.longitude <= east)
-        if west <= east
-        else or_(Listing.longitude >= west, Listing.longitude <= east)
-    )
-    candidates = db.scalars(
-        select(Listing).where(
-            Listing.status == "available",
-            Listing.latitude >= south,
-            Listing.latitude <= north,
-            longitude_filter,
+    latitude_margin = 0.0037
+    longitude_margin = min(180.0, latitude_margin / max(0.01, math.cos(math.radians((south + north) / 2))))
+    candidate_west, candidate_east = west - longitude_margin, east + longitude_margin
+    if candidate_east - candidate_west >= 360:
+        longitude_filter = Listing.longitude.between(-180, 180)
+    else:
+        wrapped_west = ((candidate_west + 180) % 360) - 180
+        wrapped_east = ((candidate_east + 180) % 360) - 180
+        longitude_filter = (
+            and_(Listing.longitude >= wrapped_west, Listing.longitude <= wrapped_east)
+            if wrapped_west <= wrapped_east
+            else or_(Listing.longitude >= wrapped_west, Listing.longitude <= wrapped_east)
         )
-    ).all()
+    candidates = db.scalars(select(Listing).where(
+        Listing.status == "available",
+        Listing.latitude >= south - latitude_margin,
+        Listing.latitude <= north + latitude_margin,
+        longitude_filter,
+    )).all()
 
     visible: list[NearbyListing] = []
     for listing in candidates:
-        distance = distance_meters(
-            center_latitude,
-            center_longitude,
-            listing.latitude,
-            listing.longitude,
-        )
-        item = ListingPublic.model_validate(listing).model_dump()
-        visible.append(NearbyListing(**item, distance_meters=round(distance, 1)))
+        item = listing_public(listing).model_dump()
+        safe_latitude, safe_longitude = item["latitude"], item["longitude"]
+        if not south <= safe_latitude <= north:
+            continue
+        in_longitude = west <= safe_longitude <= east if west <= east else safe_longitude >= west or safe_longitude <= east
+        if not in_longitude:
+            continue
+        distance = distance_meters(center_latitude, center_longitude, safe_latitude, safe_longitude)
+        visible.append(NearbyListing(**item, distance_meters=round(distance / 500) * 500))
     visible.sort(key=lambda item: item.distance_meters)
     return visible
 
@@ -111,7 +120,8 @@ def get_item_alerts(
 ) -> ListingAlertsResponse:
     """Returns new, still-available listings from other sellers inside an alert radius."""
     checked_at = datetime.now(timezone.utc)
-    filters = [Listing.status == "available", Listing.seller_id != user.id]
+    filters = [Listing.status == "available", Listing.seller_id != user.id,
+               Listing.inventory_quantity > Listing.reserved_quantity]
     if since is not None:
         filters.append(Listing.created_at > since)
 
@@ -122,10 +132,10 @@ def get_item_alerts(
     )
     alerts: list[NearbyListing] = []
     for listing in candidates:
-        distance = distance_meters(latitude, longitude, listing.latitude, listing.longitude)
+        item = listing_public(listing).model_dump()
+        distance = distance_meters(latitude, longitude, item["latitude"], item["longitude"])
         if distance <= radius_meters:
-            item = ListingPublic.model_validate(listing).model_dump()
-            alerts.append(NearbyListing(**item, distance_meters=round(distance, 1)))
+            alerts.append(NearbyListing(**item, distance_meters=round(distance / 500) * 500))
     return ListingAlertsResponse(listings=alerts, checked_at=checked_at)
 
 
@@ -134,28 +144,42 @@ def create_listing(
     payload: ListingCreate,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
-) -> Listing:
+) -> ListingPublic:
     """Validates, commits, and returns a new listing owned by the current user."""
-    listing = Listing(**payload.model_dump(), seller_id=user.id)
+    quantity = parse_quantity(payload.inventory_quantity, payload.quantity_unit)
+    expected_minor = price_to_minor_units(payload.price, payload.currency_exponent)
+    if payload.price_minor_units is not None and payload.price_minor_units != expected_minor:
+        raise HTTPException(status_code=422, detail="Price and price_minor_units do not match")
+    price_minor = payload.price_minor_units if payload.price_minor_units is not None else expected_minor
+    values = payload.model_dump(exclude={"price", "price_minor_units", "inventory_quantity"})
+    listing = Listing(
+        **values,
+        seller_id=user.id,
+        price=float(Decimal(price_minor).scaleb(-payload.currency_exponent)),
+        price_minor_units=price_minor,
+        inventory_quantity=quantity,
+        reserved_quantity=Decimal("0"),
+    )
     db.add(listing)
     db.commit()
     db.refresh(listing)
     devices = db.scalars(select(PushDevice)).all()
     notify_nearby_users(listing, user, devices)
-    return listing
+    return listing_public(listing, private=True)
 
 
 @router.get("/mine", response_model=list[ListingPublic])
 def get_my_listings(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> list[Listing]:
+) -> list[ListingPublic]:
     """Returns the authenticated seller's listings, newest first."""
-    return db.scalars(
+    rows = db.scalars(
         select(Listing)
         .where(Listing.seller_id == user.id)
         .order_by(Listing.created_at.desc())
     ).all()
+    return [listing_public(listing, private=True) for listing in rows]
 
 
 @router.get("/{listing_id}", response_model=ListingPublic)
@@ -163,12 +187,29 @@ def get_listing(
     listing_id: str,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
-) -> Listing:
+) -> ListingPublic:
     """Returns one listing by identifier or reports that it does not exist."""
     listing = db.get(Listing, listing_id)
     if listing is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Listing not found")
-    return listing
+    return listing_public(listing, private=listing.seller_id == user.id)
+
+
+@router.get("/{listing_id}/private-pickup-point", response_model=ReservationPrivatePickupPoint)
+def get_private_pickup_point(
+    listing_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ReservationPrivatePickupPoint:
+    """Returns saved exact coordinates only to the seller who owns this listing."""
+    listing = db.get(Listing, listing_id)
+    if listing is None:
+        raise HTTPException(status_code=404, detail="Listing not found")
+    if listing.seller_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the seller may access this private pickup point")
+    return ReservationPrivatePickupPoint(
+        latitude=listing.latitude, longitude=listing.longitude, pickup_area=listing.pickup_area,
+    )
 
 
 @router.patch("/{listing_id}", response_model=ListingPublic)
@@ -177,18 +218,67 @@ def update_listing(
     payload: ListingUpdate,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
-) -> Listing:
+) -> ListingPublic:
     """Applies allowed changes to a listing owned by the current user."""
     listing = db.get(Listing, listing_id)
     if listing is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Listing not found")
     if listing.seller_id != user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the seller can edit this listing")
-    for key, value in payload.model_dump(exclude_unset=True).items():
-        setattr(listing, key, value)
+    changes = payload.model_dump(exclude_unset=True)
+    new_currency = changes.get("currency_code", listing.currency_code or "INR")
+    new_exponent = changes.get("currency_exponent", listing.currency_exponent or 2)
+    if "price_minor_units" in changes:
+        new_price_minor = changes["price_minor_units"]
+        if "price" in changes and price_to_minor_units(changes["price"], new_exponent) != new_price_minor:
+            raise HTTPException(status_code=422, detail="Price and price_minor_units do not match")
+    elif any(key in changes for key in ("price", "currency_code", "currency_exponent")):
+        old_major = Decimal(str(listing.price)) if listing.price_minor_units is None else Decimal(listing.price_minor_units).scaleb(-(listing.currency_exponent or 2))
+        new_price_minor = price_to_minor_units(changes.get("price", old_major), new_exponent)
+    else:
+        new_price_minor = listing.price_minor_units
+    new_unit = changes.get("quantity_unit", listing.quantity_unit or "piece")
+    quantity_changed = "inventory_quantity" in changes or "quantity_unit" in changes
+    new_quantity = parse_quantity(changes.get("inventory_quantity", listing.inventory_quantity), new_unit) if quantity_changed else listing.inventory_quantity
+    if quantity_changed and new_quantity < Decimal(listing.reserved_quantity or 0):
+        raise HTTPException(status_code=409, detail="Inventory cannot be reduced below active reservations")
+    if "quantity_unit" in changes and new_unit != listing.quantity_unit and Decimal(listing.reserved_quantity or 0) > 0:
+        raise HTTPException(status_code=409, detail="Quantity unit cannot change while a reservation is active")
+    if "quantity_unit" in changes and new_unit != listing.quantity_unit:
+        pending_offer = db.scalar(select(ChatMarketplaceOffer.id).where(
+            ChatMarketplaceOffer.listing_id == listing_id,
+            ChatMarketplaceOffer.status == "PENDING",
+        ))
+        if pending_offer:
+            raise HTTPException(status_code=409, detail="Quantity unit cannot change while an offer is pending")
+    if changes.get("status") == "sold" and Decimal(listing.reserved_quantity or 0) > 0:
+        raise HTTPException(status_code=409, detail="Cancel active reservations before marking this listing sold")
+
+    values = {key: value for key, value in changes.items() if key not in {
+        "price", "price_minor_units", "currency_code", "currency_exponent", "inventory_quantity", "quantity_unit"
+    }}
+    values.update(
+        currency_code=new_currency,
+        currency_exponent=new_exponent,
+        price_minor_units=new_price_minor,
+        price=float(Decimal(new_price_minor).scaleb(-new_exponent)) if new_price_minor is not None else listing.price,
+    )
+    if quantity_changed:
+        values.update(inventory_quantity=new_quantity, quantity_unit=new_unit)
+    conditions = [Listing.id == listing_id, Listing.seller_id == user.id]
+    if quantity_changed:
+        conditions.append(Listing.reserved_quantity <= new_quantity)
+    if "quantity_unit" in changes and new_unit != listing.quantity_unit:
+        conditions.append(Listing.reserved_quantity == 0)
+    if changes.get("status") == "sold":
+        conditions.append(Listing.reserved_quantity == 0)
+    result = db.execute(update(Listing).where(*conditions).values(**values, inventory_version=Listing.inventory_version + 1))
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Listing inventory changed; refresh and try again")
     db.commit()
     db.refresh(listing)
-    return listing
+    return listing_public(listing, private=True)
 
 
 @router.delete("/{listing_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -203,6 +293,15 @@ def delete_listing(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Listing not found")
     if listing.seller_id != user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the seller can delete this listing")
-    db.delete(listing)
+    result = db.execute(
+        Listing.__table__.delete().where(
+            Listing.id == listing_id,
+            Listing.seller_id == user.id,
+            Listing.reserved_quantity == 0,
+        )
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Cancel active reservations before deleting this listing")
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

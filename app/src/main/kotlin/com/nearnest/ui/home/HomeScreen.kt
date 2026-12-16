@@ -25,6 +25,7 @@ import android.widget.Toast
 import com.nearnest.R
 import com.nearnest.data.remote.ApiUser
 import com.nearnest.data.remote.AuthRepository
+import com.nearnest.data.remote.ChatRepository
 import com.nearnest.data.remote.ListingAlertRepository
 import com.nearnest.data.remote.PushDeviceRepository
 import com.nearnest.ui.map.MapScreen
@@ -49,6 +50,7 @@ class HomeScreen(
     private val mapScreen = MapScreen(activity)
     private val alertRepository = ListingAlertRepository(activity)
     private val pushDeviceRepository = PushDeviceRepository()
+    private val chatRepository = ChatRepository(activity)
     private val alertScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var showMapLabels = true
     private var hasStarted = false
@@ -65,7 +67,10 @@ class HomeScreen(
     private var contentBottomInset = 0
     private var notificationsScreen: ListingNotificationsScreen? = null
     private var alertPollingJob: Job? = null
+    private var chatUnreadPollingJob: Job? = null
     private var notificationBadgeUpdater: ((Int) -> Unit)? = null
+    private var bottomNavigationBar: BottomNavBar? = null
+    private var selectedDestination = BottomNavBar.Destination.HOME
     private var backAction: (() -> Boolean)? = null
     private var pushToken: String? = null
     private var registeredPushSettings: String? = null
@@ -73,6 +78,7 @@ class HomeScreen(
     /** Builds and returns this component's Android view hierarchy. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         activeSellScreen?.onActivityResult(requestCode, resultCode, data)
+        chatScreen?.onActivityResult(requestCode, resultCode, data)
     }
 
     fun createView(savedInstanceState: Bundle?): View {
@@ -93,7 +99,6 @@ class HomeScreen(
         val alertsView = alertsScreen.createView().apply { visibility = View.GONE }
         lateinit var navigationBar: BottomNavBar
         lateinit var showMyListings: () -> Unit
-        var selectedDestination = BottomNavBar.Destination.HOME
         var sellOpenedFromMyListings = false
         /** Closes the pickup map overlay and releases its MapView lifecycle resources. */
         fun dismissPicker() {
@@ -240,7 +245,17 @@ class HomeScreen(
                     mapContent.visibility = View.GONE
                     mapControls.forEach { it.visibility = View.GONE }
                     if (chatScreen == null) {
-                        chatScreen = ChatScreen(activity, currentUser)
+                        chatScreen = ChatScreen(
+                            activity = activity,
+                            currentUser = currentUser,
+                            onExploreMap = { navigationBar.selectDestination(BottomNavBar.Destination.HOME) },
+                            onUnreadCountChanged = navigationBar::setChatCount,
+                            onChatPreviewPreferenceChanged = {
+                                registeredPushSettings = null
+                                restartAlertPolling()
+                            }
+                        )
+                        if (hasResumed) chatScreen?.onResume()
                         chatView = chatScreen?.createView()?.apply {
                             setPadding(0, contentTopInset, 0, contentBottomInset + dp(navigationBar.preferredHeightDp))
                             clipToPadding = false
@@ -253,7 +268,8 @@ class HomeScreen(
                     chatScreen?.setVisible(true)
                 }
             }
-        }, onMyItemsClick = { showMyListings() })
+        }, onSellingClick = { showMyListings() })
+        bottomNavigationBar = navigationBar
         val searchBarHeightDp = if (compact) 46 else 50
         val searchTopOffsetDp = if (compact) 48 else 80
         val controlSizeDp = if (compact) 42 else 48
@@ -452,6 +468,12 @@ class HomeScreen(
     /** Closes the topmost in-app screen and reports whether Back was consumed. */
     fun handleBackPressed(): Boolean = backAction?.invoke() ?: false
 
+    /** Opens a conversation requested by a chat notification after authentication. */
+    fun openChatConversation(conversationId: String) {
+        bottomNavigationBar?.selectDestination(BottomNavBar.Destination.CHAT)
+        chatScreen?.openConversationFromNotification(conversationId)
+    }
+
     /** Supplies the current FCM token after Android notification permission is granted. */
     fun setPushToken(token: String) {
         pushToken = token
@@ -461,7 +483,10 @@ class HomeScreen(
 
     /** Handles the result of the device location permission prompt. */
     fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) =
-        mapScreen.onRequestPermissionsResult(requestCode, grantResults).also { restartAlertPolling() }
+        mapScreen.onRequestPermissionsResult(requestCode, grantResults).also {
+            chatScreen?.onRequestPermissionsResult(requestCode, grantResults)
+            restartAlertPolling()
+        }
 
     /** Forwards Android start lifecycle to owned map views. */
     fun onStart() {
@@ -477,6 +502,7 @@ class HomeScreen(
         activePicker?.onResume()
         chatScreen?.onResume()
         startAlertPolling()
+        startChatUnreadPolling()
     }
 
     /** Pauses owned map views and location updates. */
@@ -484,6 +510,8 @@ class HomeScreen(
         hasResumed = false
         alertPollingJob?.cancel()
         alertPollingJob = null
+        chatUnreadPollingJob?.cancel()
+        chatUnreadPollingJob = null
         chatScreen?.onPause()
         activePicker?.onPause()
         mapScreen.onPause()
@@ -508,6 +536,7 @@ class HomeScreen(
         alertPollingJob?.cancel()
         alertScope.coroutineContext[Job]?.cancel()
         notificationBadgeUpdater = null
+        bottomNavigationBar = null
         chatScreen?.onPause()
         chatScreen?.onDestroy()
         activePicker?.onDestroy()
@@ -532,17 +561,27 @@ class HomeScreen(
         alertPollingJob = alertScope.launch {
             while (isActive) {
                 val location = mapScreen.currentUserLocation()
+                pushToken?.let { deviceToken ->
+                    try {
+                        val showPreviews = activity.getSharedPreferences(CHAT_NOTIFICATION_PREFERENCES, Activity.MODE_PRIVATE)
+                            .getBoolean(SHOW_CHAT_PREVIEWS, false)
+                        val settingsKey = "$deviceToken:${location?.latitude}:${location?.longitude}:" +
+                            "${alertRepository.getRadiusKm()}:$showPreviews"
+                        if (settingsKey != registeredPushSettings) {
+                            pushDeviceRepository.register(
+                                token, deviceToken, location?.latitude, location?.longitude,
+                                alertRepository.getRadiusKm(), showPreviews
+                            )
+                            registeredPushSettings = settingsKey
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        android.util.Log.w("HereBuy", "Could not register push notifications", error)
+                    }
+                }
                 if (location != null) {
                     try {
-                        pushToken?.let { deviceToken ->
-                            val settingsKey = "$deviceToken:${location.latitude}:${location.longitude}:${alertRepository.getRadiusKm()}"
-                            if (settingsKey != registeredPushSettings) {
-                                pushDeviceRepository.register(
-                                    token, deviceToken, location.latitude, location.longitude, alertRepository.getRadiusKm()
-                                )
-                                registeredPushSettings = settingsKey
-                            }
-                        }
                         val unread = alertRepository.checkForNewListings(token, location.latitude, location.longitude)
                         notificationBadgeUpdater?.invoke(unread)
                         notificationsScreen?.refresh(true)
@@ -562,6 +601,26 @@ class HomeScreen(
         alertPollingJob?.cancel()
         alertPollingJob = null
         startAlertPolling()
+    }
+
+    private fun startChatUnreadPolling() {
+        if (!hasResumed || chatUnreadPollingJob?.isActive == true) return
+        val token = AuthRepository(activity).getAccessToken() ?: return
+        chatUnreadPollingJob = alertScope.launch {
+            while (isActive) {
+                if (selectedDestination != BottomNavBar.Destination.CHAT) {
+                    try {
+                        val unreadCount = chatRepository.getConversations(token).sumOf { it.unreadCount }
+                        bottomNavigationBar?.setChatCount(unreadCount)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        android.util.Log.w("HereBuy", "Could not refresh unread message count", error)
+                    }
+                }
+                delay(CHAT_UNREAD_POLL_INTERVAL_MS)
+            }
+        }
     }
 
     /** Lets the user choose the distance used to match nearby live listings. */
@@ -586,5 +645,8 @@ class HomeScreen(
 
     private companion object {
         const val ALERT_POLL_INTERVAL_MS = 60_000L
+        const val CHAT_UNREAD_POLL_INTERVAL_MS = 5_000L
+        const val CHAT_NOTIFICATION_PREFERENCES = "herebuy_chat_notification_preferences"
+        const val SHOW_CHAT_PREVIEWS = "show_previews"
     }
 }

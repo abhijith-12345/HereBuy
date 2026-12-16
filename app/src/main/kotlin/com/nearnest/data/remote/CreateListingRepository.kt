@@ -24,7 +24,12 @@ class CreateListingRepository {
         pickupArea: String,
         latitude: Double,
         longitude: Double,
-        photoUrls: List<String> = emptyList()
+        photoUrls: List<String> = emptyList(),
+        priceMinorUnits: Long = kotlin.math.round(price * 100.0).toLong(),
+        inventoryQuantity: String = "1",
+        quantityUnit: String = "piece",
+        currencyCode: String = "INR",
+        currencyExponent: Int = 2
     ) {
         val response = ApiClientProvider.client.post("${ApiClientProvider.baseUrl}/listings") {
             bearerAuth(accessToken)
@@ -35,6 +40,11 @@ class CreateListingRepository {
                     description = description,
                     category = category,
                     price = price,
+                    priceMinorUnits = priceMinorUnits,
+                    inventoryQuantity = inventoryQuantity,
+                    quantityUnit = quantityUnit,
+                    currencyCode = currencyCode,
+                    currencyExponent = currencyExponent,
                     photoUrls = photoUrls,
                     pickupArea = pickupArea,
                     latitude = latitude,
@@ -53,6 +63,11 @@ private data class NewListing(
     val description: String,
     val category: String,
     val price: Double,
+    @SerialName("price_minor_units") val priceMinorUnits: Long,
+    @SerialName("currency_code") val currencyCode: String,
+    @SerialName("currency_exponent") val currencyExponent: Int,
+    @SerialName("inventory_quantity") val inventoryQuantity: String,
+    @SerialName("quantity_unit") val quantityUnit: String,
     @SerialName("photo_urls") val photoUrls: List<String> = emptyList(),
     @SerialName("pickup_area") val pickupArea: String,
     val latitude: Double,

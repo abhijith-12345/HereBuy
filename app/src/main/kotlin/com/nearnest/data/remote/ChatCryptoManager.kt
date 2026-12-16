@@ -4,8 +4,6 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import com.google.crypto.tink.HybridDecrypt
-import com.google.crypto.tink.HybridEncrypt
 import com.google.crypto.tink.InsecureSecretKeyAccess
 import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
@@ -38,14 +36,14 @@ class ChatCryptoManager(context: Context) {
         if (preferences.contains(versionPreferenceKey(userId))) preferences.getInt(versionPreferenceKey(userId), 0) else null
 
     fun rememberKeyVersion(userId: String, keyVersion: Int) {
-        preferences.edit().putInt(versionPreferenceKey(userId), keyVersion).apply()
+        check(preferences.edit().putInt(versionPreferenceKey(userId), keyVersion).commit()) { "Could not save the chat key version." }
     }
 
-    fun publicIdentity(userId: String, keyVersion: Int, persistVersion: Boolean = false): ChatLocalIdentity {
-        val privateKeyset = getPrivateKeyset(userId, keyVersion, createIfMissing = true)
+    fun publicIdentity(userId: String, keyVersion: Int, persistVersion: Boolean = false, createIfMissing: Boolean = true): ChatLocalIdentity {
+        val privateKeyset = getPrivateKeyset(userId, keyVersion, createIfMissing = createIfMissing)
         val publicKeyset = privateKeyset.publicKeysetHandle
         val publicJson = TinkJsonProtoKeysetFormat.serializeKeysetWithoutSecret(publicKeyset)
-        val signingPair = getOrCreateSigningKeyPair(userId, keyVersion)
+        val signingPair = getOrCreateSigningKeyPair(userId, keyVersion, createIfMissing)
         if (persistVersion) rememberKeyVersion(userId, keyVersion)
         return ChatLocalIdentity(
             keyVersion = keyVersion,
@@ -55,15 +53,12 @@ class ChatCryptoManager(context: Context) {
     }
 
     fun encrypt(plainText: ByteArray, publicKeyJson: String, contextInfo: ByteArray): ByteArray {
-        val publicKeyset = TinkJsonProtoKeysetFormat.parseKeysetWithoutSecret(publicKeyJson)
-        val encryptor = publicKeyset.getPrimitive(HybridEncrypt::class.java)
-        return encryptor.encrypt(plainText, contextInfo)
+        return ChatProtocol.encrypt(plainText, publicKeyJson, contextInfo)
     }
 
     fun decrypt(userId: String, keyVersion: Int, ciphertext: ByteArray, contextInfo: ByteArray): ByteArray {
         val keyset = getPrivateKeyset(userId, keyVersion, createIfMissing = false)
-        val decryptor = keyset.getPrimitive(HybridDecrypt::class.java)
-        return decryptor.decrypt(ciphertext, contextInfo)
+        return ChatProtocol.decrypt(keyset, ciphertext, contextInfo)
     }
 
     fun sign(userId: String, keyVersion: Int, data: ByteArray): ByteArray {
@@ -88,6 +83,26 @@ class ChatCryptoManager(context: Context) {
         }
     }.getOrDefault(false)
 
+    /** Encrypts account-scoped drafts/outbox JSON with the same non-exportable Android Keystore key. */
+    fun protectLocalData(userId: String, plaintext: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateWrappingKey(userId))
+        cipher.updateAAD("herebuy-chat-local-v1\n$userId".toByteArray(Charsets.UTF_8))
+        return cipher.iv + cipher.doFinal(plaintext)
+    }
+
+    fun unprotectLocalData(userId: String, encrypted: ByteArray): ByteArray {
+        require(encrypted.size >= 28) { "Encrypted chat data is incomplete." }
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            getOrCreateWrappingKey(userId),
+            GCMParameterSpec(128, encrypted.copyOfRange(0, 12))
+        )
+        cipher.updateAAD("herebuy-chat-local-v1\n$userId".toByteArray(Charsets.UTF_8))
+        return cipher.doFinal(encrypted.copyOfRange(12, encrypted.size))
+    }
+
     private fun getPrivateKeyset(userId: String, keyVersion: Int, createIfMissing: Boolean): KeysetHandle {
         require(keyVersion > 0)
         val prefKey = keysetPreferenceKey(userId, keyVersion)
@@ -104,7 +119,8 @@ class ChatCryptoManager(context: Context) {
         val handle = KeysetHandle.generateNew(KeyTemplates.get(HPKE_KEY_TEMPLATE).toParameters())
         val serialized = TinkJsonProtoKeysetFormat.serializeKeyset(handle, InsecureSecretKeyAccess.get())
             .toByteArray(Charsets.UTF_8)
-        preferences.edit().putString(prefKey, encryptKeyset(userId, keyVersion, serialized)).apply()
+        check(preferences.edit().putString(prefKey, encryptKeyset(userId, keyVersion, serialized)).commit()) { "Could not save the private chat key." }
+        serialized.fill(0)
         return handle
     }
 
@@ -153,7 +169,7 @@ class ChatCryptoManager(context: Context) {
         }
     }
 
-    private fun getOrCreateSigningKeyPair(userId: String, keyVersion: Int): java.security.KeyPair {
+    private fun getOrCreateSigningKeyPair(userId: String, keyVersion: Int, createIfMissing: Boolean): java.security.KeyPair {
         val keyStore = loadKeyStore()
         val alias = signingAlias(userId, keyVersion)
         if (keyStore.containsAlias(alias)) {
@@ -161,6 +177,7 @@ class ChatCryptoManager(context: Context) {
             val publicKey = keyStore.getCertificate(alias).publicKey
             return java.security.KeyPair(publicKey, privateKey)
         }
+        if (!createIfMissing) throw ChatCryptoException("The chat signing key is missing on this device.")
 
         return KeyPairGenerator.getInstance(EC_ALGORITHM, ANDROID_KEYSTORE).run {
             initialize(
@@ -208,17 +225,4 @@ data class ChatLocalIdentity(
     val encryptionPublicKey: String,
     val signingPublicKey: String
 )
-
-/** Canonical bytes signed by the sending device and bound to both encrypted recipient envelopes. */
-fun ChatMessageRequest.signatureInput(conversationId: String, senderId: String): ByteArray = listOf(
-    "herebuy-chat-message-v1",
-    conversationId,
-    id,
-    senderId,
-    recipientId,
-    senderKeyVersion.toString(),
-    recipientKeyVersion.toString(),
-    ciphertextForSender,
-    ciphertextForRecipient
-).joinToString("\n").toByteArray(Charsets.UTF_8)
 

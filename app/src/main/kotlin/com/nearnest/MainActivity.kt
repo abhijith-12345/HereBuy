@@ -8,11 +8,17 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Movie
 import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Animatable2
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Build
 import android.os.SystemClock
@@ -57,6 +63,7 @@ class MainActivity : Activity() {
     private var hasResumed = false
     private var pendingSavedState: Bundle? = null
     private var authBackAction: (() -> Unit)? = null
+    private var pendingChatConversationId: String? = null
     private val platformBackCallback = OnBackInvokedCallback {
         if (!handleAppBack()) finish()
     }
@@ -64,6 +71,7 @@ class MainActivity : Activity() {
     /** Initializes the screen and restores its saved state. */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingChatConversationId = intent.getStringExtra(CHAT_CONVERSATION_EXTRA)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -83,7 +91,7 @@ class MainActivity : Activity() {
             val authRepository = AuthRepository(this@MainActivity)
             if (!authRepository.hasSession()) {
                 keepStartupVisible(startupStartedAt)
-                showAuthScreen()
+                showWelcomeScreen()
                 return@launch
             }
             try {
@@ -97,7 +105,11 @@ class MainActivity : Activity() {
                     authRepository.signOut()
                     showAuthScreen("Your session expired. Please sign in again.")
                 } else {
-                    showMessage("Could not connect to HereBuy API: ${error.localizedMessage ?: "Unknown error"}")
+                    android.util.Log.w("HereBuy", "Could not load the signed-in home screen", error)
+                    showMessage(
+                        "Could not connect to HereBuy. Check your internet connection and try again.",
+                        onRetry = { recreate() }
+                    )
                 }
             }
         }
@@ -111,43 +123,160 @@ class MainActivity : Activity() {
         withTimeoutOrNull(1_000L) { startupAnimationFinished.await() }
     }
 
-    /** Shows the Blender-rendered HereBuy startup animation during startup. */
+    /** Shows the Blender-rendered HereBuy animation on the dark brand gradient. */
     private fun showStartupLoading() {
+        applyDarkSystemBars()
         startupAnimationStarted = CompletableDeferred()
         startupAnimationFinished = CompletableDeferred()
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(28), dp(8), dp(28), dp(8))
-        }
-        content.addView(TextView(this).apply {
-            text = "Finding good things nearby"
-            textSize = 14f
-            setTextColor(Color.rgb(31, 73, 48))
-            gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(-2, -2))
-        val poster = android.widget.ImageView(this).apply {
-            setImageResource(R.drawable.startup_poster)
-            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-        }
         val animation = StartupAnimationView(
             activity = this,
             onAnimationStarted = { animationStartedAt ->
-                poster.visibility = View.GONE
                 startupAnimationStarted.complete(animationStartedAt)
             },
             onAnimationFinished = { startupAnimationFinished.complete(Unit) }
         )
         val overlay = FrameLayout(this).apply {
-            setBackgroundColor(Color.rgb(255, 248, 231))
-            addView(poster, FrameLayout.LayoutParams(-1, -1))
+            background = WelcomeBackgroundDrawable()
             addView(animation, FrameLayout.LayoutParams(-1, -1))
-            addView(content, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = dp(28)
-            })
         }
         startupOverlay = overlay
         setContentView(overlay)
+    }
+
+    /** Holds the finished brand animation and presents the welcome actions. */
+    private fun showWelcomeScreen() {
+        startupOverlay = null
+        applyDarkSystemBars()
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(4), dp(24), dp(24))
+        }
+        content.addView(android.widget.ImageView(this).apply {
+            setImageResource(R.drawable.startup_poster)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            contentDescription = "HereBuy house logo"
+        }, LinearLayout.LayoutParams(-1, 0, 5f))
+        content.addView(TextView(this).apply {
+            text = "Neighbourhood\nMarketplace"
+            textSize = 21f
+            setTextColor(Color.WHITE)
+            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+            this.gravity = Gravity.CENTER
+            includeFontPadding = false
+            setLineSpacing(0f, 1.02f)
+        }, LinearLayout.LayoutParams(-1, -2))
+        content.addView(TextView(this).apply {
+            text = "Buy • Sell • Connect\nNearby"
+            textSize = 13f
+            setTextColor(Color.rgb(237, 246, 242))
+            this.gravity = Gravity.CENTER
+            includeFontPadding = false
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        content.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1.5f))
+
+        content.addView(welcomeButton("Get Started", Color.rgb(5, 153, 86)) {
+            showSignupScreen()
+        }, LinearLayout.LayoutParams(-1, dp(50)))
+        content.addView(welcomeButton("Sign In", Color.rgb(29, 52, 72)) {
+            showAuthScreen()
+        }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(10) })
+
+        val root = FrameLayout(this).apply {
+            background = WelcomeBackgroundDrawable()
+            addView(content, FrameLayout.LayoutParams(-1, -1))
+            addWelcomeSparkle("✦", Gravity.TOP or Gravity.START, dp(20), dp(150))
+            addWelcomeSparkle("✦", Gravity.TOP or Gravity.END, dp(22), dp(205))
+            addWelcomeSparkle("✧", Gravity.TOP or Gravity.END, dp(28), dp(142))
+        }
+        setContentView(root)
+    }
+
+    private fun FrameLayout.addWelcomeSparkle(symbol: String, gravity: Int, marginX: Int, marginY: Int) {
+        addView(TextView(this@MainActivity).apply {
+            text = symbol
+            textSize = 18f
+            setTextColor(Color.rgb(18, 128, 72))
+            alpha = 0.52f
+            this.gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, FrameLayout.LayoutParams(dp(28), dp(28), gravity).apply {
+            if (gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK == Gravity.END) {
+                rightMargin = marginX
+            } else {
+                leftMargin = marginX
+            }
+            topMargin = marginY
+        })
+    }
+
+    private fun welcomeButton(label: String, color: Int, onClick: () -> Unit) =
+        android.widget.Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 14f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(color)
+                cornerRadius = dp(24).toFloat()
+            }
+            stateListAnimator = null
+            setOnClickListener { onClick() }
+        }
+
+    private fun applyDarkSystemBars() {
+        window.statusBarColor = Color.rgb(6, 25, 37)
+        window.navigationBarColor = Color.rgb(6, 21, 34)
+        var flags = window.decorView.systemUiVisibility
+        flags = flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            flags = flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+        }
+        window.decorView.systemUiVisibility = flags
+    }
+
+    private fun applyLightSystemBars() {
+        window.statusBarColor = Color.rgb(241, 247, 241)
+        window.navigationBarColor = Color.rgb(241, 247, 241)
+        var flags = window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+        window.decorView.systemUiVisibility = flags
+    }
+
+    /** Radial emerald light over a deep teal-to-navy base, matching the welcome reference. */
+    private class WelcomeBackgroundDrawable : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        override fun draw(canvas: Canvas) {
+            val bounds = bounds
+            if (bounds.isEmpty) return
+            paint.shader = LinearGradient(
+                0f, bounds.top.toFloat(), 0f, bounds.bottom.toFloat(),
+                intArrayOf(Color.rgb(8, 45, 39), Color.rgb(7, 31, 42), Color.rgb(5, 19, 32)),
+                floatArrayOf(0f, 0.56f, 1f), Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(bounds, paint)
+            paint.shader = RadialGradient(
+                bounds.left + bounds.width() * 0.51f,
+                bounds.top + bounds.height() * 0.37f,
+                bounds.width() * 0.92f,
+                intArrayOf(Color.argb(225, 19, 116, 49), Color.argb(130, 12, 74, 52), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(bounds, paint)
+            paint.shader = null
+        }
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
+        @Deprecated("Deprecated in Android")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     /** Removes the startup layer after the initial API and home-screen setup have had time to run. */
@@ -155,6 +284,7 @@ class MainActivity : Activity() {
         val overlay = startupOverlay ?: return
         (overlay.parent as? ViewGroup)?.removeView(overlay)
         startupOverlay = null
+        applyLightSystemBars()
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -256,6 +386,7 @@ class MainActivity : Activity() {
 
     /** Displays the sign-in screen and optional authentication message. */
     private fun showAuthScreen(message: String? = null) {
+        applyLightSystemBars()
         startupOverlay = null
         authBackAction = null
         val authRepository = AuthRepository(this)
@@ -274,6 +405,7 @@ class MainActivity : Activity() {
 
     /** Displays account creation and wires its API actions. */
     private fun showSignupScreen() {
+        applyLightSystemBars()
         authBackAction = { showAuthScreen() }
         val repository = AuthRepository(this)
         val screen = SignupScreen(
@@ -296,6 +428,7 @@ class MainActivity : Activity() {
 
     /** Displays email verification for the active signup challenge. */
     private fun showSignupOtpScreen(challengeId: String, email: String) {
+        applyLightSystemBars()
         authBackAction = { showSignupScreen() }
         val repository = AuthRepository(this)
         val screen = SignupOtpScreen(
@@ -329,6 +462,7 @@ class MainActivity : Activity() {
 
     /** Creates and displays the authenticated home screen. */
     private fun showHomeScreen(currentUser: ApiUser, keepStartupLoading: Boolean = false) {
+        if (!keepStartupLoading) applyLightSystemBars()
         authBackAction = null
         val screen = HomeScreen(this, currentUser, onSignOut = {
             mainScope.launch(Dispatchers.Main) {
@@ -357,9 +491,24 @@ class MainActivity : Activity() {
             setContentView(homeView)
         }
         pendingSavedState = null
+        pendingChatConversationId?.let { conversationId ->
+            screen.openChatConversation(conversationId)
+            pendingChatConversationId = null
+        }
         if (hasStarted) screen.onStart()
         if (hasResumed) screen.onResume()
         prepareProductNotifications()
+    }
+
+    /** Routes notification taps to the referenced chat, including while the app is already open. */
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingChatConversationId = intent.getStringExtra(CHAT_CONVERSATION_EXTRA)
+        pendingChatConversationId?.let { conversationId ->
+            homeScreen?.openChatConversation(conversationId)
+            if (homeScreen != null) pendingChatConversationId = null
+        }
     }
 
     /** Requests notification access once and retrieves/registers this installation's Firebase token. */
@@ -372,8 +521,8 @@ class MainActivity : Activity() {
             val preferences = getSharedPreferences("herebuy_push", MODE_PRIVATE)
             if (preferences.getBoolean("permission_prompted", false)) return
             android.app.AlertDialog.Builder(this)
-                .setTitle("Nearby product alerts")
-                .setMessage("Allow notifications to hear about new products within your selected map radius, even when HereBuy is closed.")
+                .setTitle("HereBuy notifications")
+                .setMessage("Allow alerts for new encrypted messages and nearby products, even when HereBuy is closed.")
                 .setNegativeButton("Not now") { _, _ -> preferences.edit().putBoolean("permission_prompted", true).apply() }
                 .setPositiveButton("Continue") { _, _ ->
                     preferences.edit().putBoolean("permission_prompted", true).apply()
@@ -401,19 +550,29 @@ class MainActivity : Activity() {
     }
 
     /** Displays a user-facing status or form validation message. */
-    private fun showMessage(message: String) {
+    private fun showMessage(message: String, onRetry: (() -> Unit)? = null) {
+        applyLightSystemBars()
         startupOverlay = null
-        val text = TextView(this).apply {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(24), dp(28), dp(24))
+            setBackgroundColor(Color.rgb(243, 248, 252))
+        }
+        content.addView(TextView(this).apply {
             text = message
             textSize = 15f
             setTextColor(Color.rgb(53, 71, 87))
             gravity = Gravity.CENTER
-            val padding = (24 * resources.displayMetrics.density).toInt()
-            setPadding(padding, padding, padding, padding)
+        }, LinearLayout.LayoutParams(-1, -2))
+        onRetry?.let { retry ->
+            content.addView(android.widget.Button(this).apply {
+                text = "Try again"
+                setOnClickListener { retry() }
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(14) })
         }
         setContentView(FrameLayout(this).apply {
-            setBackgroundColor(Color.rgb(243, 248, 252))
-            addView(text, FrameLayout.LayoutParams(-1, -1))
+            addView(content, FrameLayout.LayoutParams(-1, -1))
         })
     }
 
@@ -504,5 +663,6 @@ class MainActivity : Activity() {
 
     private companion object {
         const val REQUEST_NOTIFICATIONS = 7_302
+        const val CHAT_CONVERSATION_EXTRA = "chat_conversation_id"
     }
 }

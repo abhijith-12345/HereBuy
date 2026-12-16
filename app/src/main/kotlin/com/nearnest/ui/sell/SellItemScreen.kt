@@ -30,6 +30,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.nearnest.data.remote.AuthRepository
 import com.nearnest.data.remote.CreateListingRepository
+import com.nearnest.data.remote.MarketplaceMoney
 import com.nearnest.ui.map.PickupPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +52,8 @@ class SellItemScreen(
     private lateinit var titleInput: EditText
     private lateinit var descriptionInput: EditText
     private lateinit var priceInput: EditText
+    private lateinit var inventoryInput: EditText
+    private lateinit var quantityUnitInput: Spinner
     private lateinit var pickupAreaInput: EditText
     private lateinit var categoryInput: Spinner
     private lateinit var pickupSummary: TextView
@@ -112,8 +115,24 @@ class SellItemScreen(
         }
         form.addView(categoryInput, fieldLayout(top = 10))
 
-        priceInput = input("Price (₹)", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        priceInput = input("Unit price (INR)", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
         form.addView(priceInput, fieldLayout(top = 10))
+        form.addView(sectionTitle("Inventory"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        inventoryInput = input("Available quantity", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+            setText("1")
+        }
+        quantityUnitInput = Spinner(activity).apply {
+            adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("piece", "pack", "kg", "g", "litre", "ml"))
+            background = fieldBackground()
+            setPadding(dp(12), 0, dp(12), 0)
+        }
+        val inventoryRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(inventoryInput, LinearLayout.LayoutParams(0, dp(52), 1f))
+            addView(quantityUnitInput, LinearLayout.LayoutParams(dp(132), dp(52)).apply { marginStart = dp(8) })
+        }
+        form.addView(inventoryRow, fieldLayout(top = 8))
         form.addView(sectionTitle("Photos"), LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(16)
         })
@@ -243,6 +262,8 @@ class SellItemScreen(
     private companion object {
         const val MAX_PHOTOS = 4
         const val CAPTURE_PHOTO = 7_303
+        const val DEFAULT_CURRENCY_CODE = "INR"
+        const val DEFAULT_CURRENCY_EXPONENT = 2
     }
 
     /** Validates form fields and submits the requested API operation. */
@@ -250,12 +271,19 @@ class SellItemScreen(
         val title = titleInput.text.toString().trim()
         val description = descriptionInput.text.toString().trim()
         val area = pickupAreaInput.text.toString().trim()
-        val price = priceInput.text.toString().trim().toDoubleOrNull()
+        val priceText = priceInput.text.toString().trim()
+        val price = priceText.toBigDecimalOrNull()
+        val quantityUnit = quantityUnitInput.selectedItem?.toString() ?: "piece"
+        val quantity = runCatching { MarketplaceMoney.parseQuantity(inventoryInput.text.toString(), quantityUnit) }.getOrNull()
         val point = pickupPoint
         val accessToken = AuthRepository(activity).getAccessToken()
         if (title.isBlank()) return showError("Add an item name.")
         if (title.length > 100) return showError("Item name must be 100 characters or fewer.")
-        if (price == null || price < 0.0) return showError("Enter a valid price.")
+        if (price == null || price < java.math.BigDecimal.ZERO) return showError("Enter a valid price.")
+        val priceMinor = try { MarketplaceMoney.majorToMinor(priceText, DEFAULT_CURRENCY_EXPONENT) }
+        catch (_: Exception) { return showError("Price must use no more than two decimal places.") }
+        if (quantity == null) return showError("Enter a valid quantity for this unit.")
+        if (price > java.math.BigDecimal("100000000")) return showError("Price is too high.")
         if (description.length > 2000) return showError("Description is too long.")
         if (area.length > 120) return showError("Pickup area must be 120 characters or fewer.")
         if (point == null) return showError("Choose the pickup spot on the map.")
@@ -279,11 +307,16 @@ class SellItemScreen(
                     title = title,
                     description = description,
                     category = categoryInput.selectedItem.toString(),
-                    price = price,
+                    price = price.toDouble(),
                     pickupArea = area,
                     latitude = point.latitude,
                     longitude = point.longitude,
-                    photoUrls = photoUrls
+                    photoUrls = photoUrls,
+                    priceMinorUnits = priceMinor,
+                    inventoryQuantity = quantity.toPlainString(),
+                    quantityUnit = quantityUnit,
+                    currencyCode = DEFAULT_CURRENCY_CODE,
+                    currencyExponent = DEFAULT_CURRENCY_EXPONENT
                 )
                 Toast.makeText(activity, "Your item is now listed", Toast.LENGTH_SHORT).show()
                 onListingCreated()

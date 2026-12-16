@@ -1,4 +1,4 @@
-// FILE GUIDE: Draws the custom bottom navigation bar and dispatches destination and posted-items actions.
+// FILE GUIDE: Draws the custom bottom navigation bar and dispatches destination and selling-hub actions.
 // Change this file for the behavior described above; see workbook.md for its symbol map.
 
 package com.nearnest.ui.home
@@ -24,7 +24,7 @@ import com.nearnest.R
 class BottomNavBar(
     context: Context,
     private val onDestinationSelected: (Destination) -> Unit = {},
-    private val onMyItemsClick: () -> Unit = {}
+    private val onSellingClick: () -> Unit = {}
 ) : FrameLayout(context) {
     /** Implements the app bottom navigation UI. */
     enum class Destination { HOME, CHAT, NOTIFICATIONS, PROFILE }
@@ -78,7 +78,7 @@ class BottomNavBar(
                         setColor(Color.rgb(221, 59, 59))
                     }
                     visibility = View.GONE
-                    contentDescription = "Unread notifications"
+                    contentDescription = if (destination == Destination.CHAT) "Unread messages" else "Unread notifications"
                 }
                 val label = TextView(context).apply {
                     text = labelText
@@ -118,23 +118,20 @@ class BottomNavBar(
                 setColor(Color.rgb(20, 122, 67))
             }
             elevation = dp(8).toFloat()
-            contentDescription = "Sell an item"
+            contentDescription = "Open selling hub"
             isClickable = true
             isFocusable = true
-            setOnClickListener { onMyItemsClick() }
+            setOnClickListener { onSellingClick() }
         }
-        addButton.addView(TextView(context).apply {
-            text = "+"
-            textSize = if (compact) 28f else 34f
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            setTextColor(Color.WHITE)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        val cartIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_nav_sell)
+            imageTintList = ColorStateList.valueOf(Color.WHITE)
+            contentDescription = null
+        }
+        addButton.addView(cartIcon, LayoutParams(dp(if (compact) 24 else 28), dp(if (compact) 24 else 28), Gravity.CENTER))
         addView(addButton, LayoutParams(dp(buttonSizeDp), dp(buttonSizeDp), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = dp(2)
         })
-
         select(Destination.HOME)
     }
 
@@ -156,7 +153,16 @@ class BottomNavBar(
 
     /** Updates the unread notification badge without changing the selected tab. */
     fun setNotificationCount(count: Int) {
-        val badge = destinations.firstOrNull { it.destination == Destination.NOTIFICATIONS }?.badge ?: return
+        setBadgeCount(Destination.NOTIFICATIONS, count)
+    }
+
+    /** Updates the unread chat badge without changing the selected tab. */
+    fun setChatCount(count: Int) {
+        setBadgeCount(Destination.CHAT, count)
+    }
+
+    private fun setBadgeCount(destination: Destination, count: Int) {
+        val badge = destinations.firstOrNull { it.destination == destination }?.badge ?: return
         badge.text = if (count > 9) "9+" else count.toString()
         badge.visibility = if (count > 0) View.VISIBLE else View.GONE
     }

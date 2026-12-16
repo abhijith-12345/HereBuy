@@ -2,6 +2,49 @@ package com.nearnest.ui.home
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.provider.MediaStore
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.WindowManager
+import android.app.Dialog
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.ClipboardManager
+import android.content.ClipData
+import android.view.Window
+import android.animation.ObjectAnimator
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.HorizontalScrollView
+import android.widget.ProgressBar
+import android.widget.PopupMenu
+import androidx.core.content.FileProvider
+import androidx.core.app.ActivityCompat
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.time.LocalDateTime
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.Locale
+import com.nearnest.data.remote.ListingItem
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -18,9 +61,29 @@ import android.widget.TextView
 import android.widget.Toast
 import com.nearnest.data.remote.ApiUser
 import com.nearnest.data.remote.AuthRepository
+import com.nearnest.data.remote.ApiException
 import com.nearnest.data.remote.ChatConversation
+import com.nearnest.data.remote.ChatMessage
+import com.nearnest.data.remote.ChatPublicKey
+import com.nearnest.data.remote.ChatAttachmentRequest
+import com.nearnest.data.remote.PreparedChatMessage
 import com.nearnest.data.remote.ChatRepository
 import com.nearnest.data.remote.DecryptedChatMessage
+import com.nearnest.data.remote.MarketplaceEvent
+import com.nearnest.data.remote.MarketplaceOffer
+import com.nearnest.data.remote.MarketplaceOfferCreateRequest
+import com.nearnest.data.remote.MarketplaceMoney
+import com.nearnest.data.remote.ProductReservation
+import com.nearnest.data.remote.PickupAppointment
+import com.nearnest.data.remote.SharedPickupLocation
+import com.nearnest.data.remote.ReservationExtension
+import com.nearnest.data.remote.PrivatePickupPoint
+import com.nearnest.data.remote.PickupSchedulingPolicy
+import com.nearnest.data.remote.PickupLocationPolicy
+import com.nearnest.ui.map.PickupLocationPicker
+import com.nearnest.ui.map.PickupPoint
+import com.nearnest.ui.map.PickupLocationViewer
+import com.nearnest.notifications.HereBuyPush
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,16 +92,30 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 
 /** End-to-end encrypted direct-message inbox and conversation view. */
 class ChatScreen(
     private val activity: Activity,
-    private val currentUser: ApiUser
+    private val currentUser: ApiUser,
+    private val onExploreMap: () -> Unit = {},
+    private val onUnreadCountChanged: (Int) -> Unit = {},
+    private val onChatPreviewPreferenceChanged: () -> Unit = {}
 ) {
     private val repository = ChatRepository(activity)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val accessToken get() = AuthRepository(activity).getAccessToken()
     private val safetyPreferences = activity.getSharedPreferences(SAFETY_PREFERENCES, Activity.MODE_PRIVATE)
+    private val chatPreferences = activity.getSharedPreferences(CHAT_PREFERENCES, Activity.MODE_PRIVATE)
+    private val outboxDirectory = File(activity.filesDir, "chat-outbox/${currentUser.id}").apply { mkdirs() }
+    private val presenceSessionId = chatPreferences.getString("session:${currentUser.id}", null)
+        ?: java.util.UUID.randomUUID().toString().also {
+            chatPreferences.edit().putString("session:${currentUser.id}", it).commit()
+        }
 
     private var root: LinearLayout? = null
     private var toolbar: LinearLayout? = null
@@ -46,8 +123,37 @@ class ChatScreen(
     private var messagesColumn: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
     private var composer: LinearLayout? = null
+    private var suggestionsScroll: HorizontalScrollView? = null
+    private var suggestionsRow: LinearLayout? = null
+    private var attachmentPreviewStrip: HorizontalScrollView? = null
+    private var attachmentPreviewRow: LinearLayout? = null
+    private var offlineBanner: TextView? = null
+    private var listingStrip: LinearLayout? = null
+    private val listingCache = mutableMapOf<String, ListingItem>()
+    private val thumbnailCache = mutableMapOf<String, android.graphics.Bitmap?>()
+    private val latestPreviews = mutableMapOf<String, DecryptedChatMessage>()
+    private val pendingMessages = mutableMapOf<String, MutableList<OptimisticChatMessage>>()
+    private val selectedImages = mutableListOf<PendingImage>()
+    private val draftImages = mutableMapOf<String, MutableList<PendingImage>>()
+    private val imageBitmapCache = mutableMapOf<String, Bitmap>()
+    private val loadingImageIds = mutableSetOf<String>()
+    private val drafts = mutableMapOf<String, String>()
+    private val notificationPreferences = activity.getSharedPreferences(CHAT_NOTIFICATION_PREFERENCES, Activity.MODE_PRIVATE)
+    private var isSending = false
     private var messageInput: EditText? = null
     private var sendButton: Button? = null
+    private var attachmentButton: TextView? = null
+    private var searchActive = false
+    private var searchQuery = ""
+    private var currentSearchInput: EditText? = null
+    private var typingDebounceJob: Job? = null
+    private var persistJob: Job? = null
+    private var presenceHeartbeatJob: Job? = null
+    private var lastTypingSentAt = 0L
+    private var cameraOutputFile: File? = null
+    private var typingAnimator: ObjectAnimator? = null
+    private var onViewerImageLoaded: ((String, Bitmap) -> Unit)? = null
+    private var suppressTypingChanges = false
     private var currentConversation: ChatConversation? = null
     private var conversations: List<ChatConversation> = emptyList()
     private var displayedMessages = mutableListOf<DecryptedChatMessage>()
@@ -59,20 +165,60 @@ class ChatScreen(
     private var isResumed = false
     private var isRefreshing = false
     private var pollingJob: Job? = null
+    private var selectedFilter = ConversationFilter.ALL
+    private var lastFetchedMessageId: String? = null
+    private var forceScrollToLatest = false
+    private var marketplaceEvents: List<MarketplaceEvent> = emptyList()
+    private var pickupAppointments: List<PickupAppointment> = emptyList()
+    private var pickupLocations: List<SharedPickupLocation> = emptyList()
+    private var pickupExtensions: List<ReservationExtension> = emptyList()
+    private val decryptedPickupInstructions = mutableMapOf<String, String>()
+    private val decryptedPickupLocations = mutableMapOf<String, PrivatePickupPointContent>()
+    private var activePickupPicker: PickupLocationPicker? = null
+    private var activePickupViewer: PickupLocationViewer? = null
+    private var activePickupDialog: Dialog? = null
+    private val marketplaceActionsInFlight = mutableSetOf<String>()
+    private var activeOfferDialog: Dialog? = null
+
+    init {
+        restoreOutbox()
+    }
 
     fun createView(): LinearLayout {
         val screen = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(248, 250, 248))
+            setBackgroundColor(SURFACE)
         }
         root = screen
         toolbar = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(20), dp(12), dp(20), dp(12))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             setBackgroundColor(Color.WHITE)
         }
-        body = FrameLayout(activity)
+        listingStrip = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(2), dp(16), dp(14))
+            setBackgroundColor(Color.WHITE)
+            visibility = View.GONE
+        }
+        suggestionsRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        suggestionsScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(12), dp(2), dp(12), dp(8))
+            visibility = View.GONE
+            addView(suggestionsRow, FrameLayout.LayoutParams(-2, -2))
+        }
+        offlineBanner = label("Offline — messages will retry when you're back online", 12f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+            setBackgroundColor(Color.rgb(105, 111, 108))
+            visibility = if (isNetworkConnected()) View.GONE else View.VISIBLE
+        }
+        body = FrameLayout(activity).apply { background = ChatWallpaper() }
         messagesScroll = ScrollView(activity).apply {
             clipToPadding = false
             setPadding(dp(16), dp(12), dp(16), dp(16))
@@ -82,6 +228,7 @@ class ChatScreen(
             orientation = LinearLayout.VERTICAL
         }
         messagesScroll?.addView(messagesColumn, FrameLayout.LayoutParams(-1, -2))
+        messagesScroll?.setOnScrollChangeListener { _, _, _, _, _ -> scheduleVisibleAttachmentLoads() }
         composer = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -89,23 +236,38 @@ class ChatScreen(
             setBackgroundColor(Color.WHITE)
             visibility = View.GONE
         }
+        attachmentPreviewRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        attachmentPreviewStrip = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            visibility = View.GONE
+            addView(attachmentPreviewRow, FrameLayout.LayoutParams(-2, -2))
+        }
         messageInput = EditText(activity).apply {
-            hint = "Write a message"
+            hint = "Type a message…"
             textSize = 15f
             setTextColor(Color.rgb(34, 48, 43))
             setHintTextColor(Color.rgb(135, 145, 138))
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = rounded(Color.rgb(244, 247, 244), dp(20))
+            background = outlined(Color.WHITE, dp(26), BORDER)
             minHeight = dp(44)
             maxLines = 4
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             imeOptions = EditorInfo.IME_ACTION_SEND
         }
         sendButton = Button(activity).apply {
-            text = "Send"
+            text = "➤"
+            textSize = 23f
+            contentDescription = "Send message"
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(0, 0, 0, 0)
             isAllCaps = false
             setTextColor(Color.WHITE)
-            background = rounded(GREEN, dp(18))
+            background = rounded(GREEN, dp(26))
             stateListAnimator = null
             setOnClickListener { sendCurrentMessage() }
         }
@@ -115,12 +277,34 @@ class ChatScreen(
                 true
             } else false
         }
+        attachmentButton = TextView(activity).apply {
+            text = "＋"
+            textSize = 28f
+            gravity = Gravity.CENTER
+            contentDescription = "Attach photos"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showAttachmentOptions(this) }
+        }
+        composer?.addView(attachmentButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         composer?.addView(messageInput, LinearLayout.LayoutParams(0, -2, 1f))
-        composer?.addView(sendButton, LinearLayout.LayoutParams(dp(72), dp(44)).apply { marginStart = dp(8) })
+        composer?.addView(sendButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
+        messageInput?.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = onDraftChanged(s?.toString().orEmpty())
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        messageInput?.setOnFocusChangeListener { _, focused ->
+            suggestionsScroll?.visibility = if (focused || currentConversation == null) View.GONE else View.VISIBLE
+        }
 
         body?.addView(messagesScroll, FrameLayout.LayoutParams(-1, -1))
-        screen.addView(toolbar, LinearLayout.LayoutParams(-1, dp(64)))
+        screen.addView(toolbar, LinearLayout.LayoutParams(-1, dp(72)))
+        screen.addView(offlineBanner, LinearLayout.LayoutParams(-1, dp(36)))
+        screen.addView(listingStrip, LinearLayout.LayoutParams(-1, -2))
+        screen.addView(suggestionsScroll, LinearLayout.LayoutParams(-1, dp(42)))
         screen.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+        screen.addView(attachmentPreviewStrip, LinearLayout.LayoutParams(-1, -2))
         screen.addView(composer, LinearLayout.LayoutParams(-1, -2))
         renderCurrentScreen()
         return screen
@@ -129,43 +313,425 @@ class ChatScreen(
     fun setVisible(visible: Boolean) {
         isVisible = visible
         if (!visible) {
+            HereBuyPush.setActiveConversation(activity, null)
             pollingJob?.cancel()
             pollingJob = null
+            typingDebounceJob?.cancel()
+            sendTyping(false)
             return
         }
+        setPresence(true)
+        startPresenceHeartbeat()
+        updateActiveConversation()
         updatePolling()
         refreshInbox()
     }
 
     fun onResume() {
         isResumed = true
+        activePickupPicker?.onResume()
+        activePickupViewer?.onResume()
+        setPresence(true)
+        startPresenceHeartbeat()
+        if (isVisible) {
+            retryQueuedMessages()
+        }
+        updateActiveConversation()
         updatePolling()
         if (isVisible) refreshInbox()
     }
 
     fun onPause() {
         isResumed = false
+        activePickupPicker?.onPause()
+        activePickupViewer?.onPause()
+        HereBuyPush.setActiveConversation(activity, null)
         pollingJob?.cancel()
         pollingJob = null
+        typingDebounceJob?.cancel()
+        sendTyping(false)
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = null
+        setPresence(false)
     }
 
     fun onDestroy() {
+        activeOfferDialog?.dismiss()
+        activeOfferDialog = null
         pollingJob?.cancel()
         pollingJob = null
+        presenceHeartbeatJob?.cancel()
+        typingDebounceJob?.cancel()
+        sendTyping(false)
+        setPresence(false)
         scope.coroutineContext[Job]?.cancel()
         root = null
     }
 
+    /** Handles gallery and camera results without requesting broad media permissions. */
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != REQUEST_GALLERY && requestCode != REQUEST_CAMERA) return
+        if (resultCode != Activity.RESULT_OK) {
+            cameraOutputFile?.delete()
+            cameraOutputFile = null
+            return
+        }
+        val uris = mutableListOf<Uri>()
+        if (requestCode == REQUEST_CAMERA) {
+            cameraOutputFile?.let { uris += Uri.fromFile(it) }
+        } else {
+            data?.clipData?.let { clip ->
+                for (index in 0 until clip.itemCount) uris += clip.getItemAt(index).uri
+            }
+            data?.data?.let { if (uris.isEmpty()) uris += it }
+        }
+        cameraOutputFile = null
+        val remaining = (MAX_ATTACHMENTS_PER_MESSAGE - selectedImages.size).coerceAtLeast(0)
+        if (uris.size > remaining) Toast.makeText(activity, "Attach up to six images per message.", Toast.LENGTH_SHORT).show()
+        uris.take(remaining).forEach(::prepareSelectedImage)
+    }
+
+    private fun showAttachmentOptions(anchor: View) {
+        PopupMenu(activity, anchor).apply {
+            menu.add("Choose from gallery").setOnMenuItemClickListener { openGallery(); true }
+            menu.add("Take a photo").setOnMenuItemClickListener { openCamera(); true }
+            show()
+        }
+    }
+
+    private fun openGallery() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { activity.startActivityForResult(intent, REQUEST_GALLERY) }
+            .onFailure { Toast.makeText(activity, "No gallery app is available.", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun openCamera() {
+        val folder = File(activity.cacheDir, "chat-camera").apply { mkdirs() }
+        val file = File(folder, "${java.util.UUID.randomUUID()}.jpg")
+        val uri = runCatching {
+            FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+        }.getOrElse {
+            Toast.makeText(activity, "Could not open the camera.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        if (intent.resolveActivity(activity.packageManager) == null) {
+            Toast.makeText(activity, "No camera app is available.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        cameraOutputFile = file
+        activity.startActivityForResult(intent, REQUEST_CAMERA)
+    }
+
+    private fun prepareSelectedImage(uri: Uri) {
+        if (selectedImages.size >= MAX_ATTACHMENTS_PER_MESSAGE) return
+        scope.launch {
+            try {
+                val image = withContext(Dispatchers.IO) { compressImage(uri) }
+                selectedImages += image
+                currentConversation?.let { conversation -> draftImages[conversation.id] = selectedImages.toMutableList() }
+                renderAttachmentPreviews()
+                renderConversation()
+                schedulePersistOutbox()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Toast.makeText(activity, error.localizedMessage ?: "Could not read that image.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun compressImage(uri: Uri): PendingImage {
+        val source = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("Could not open this image.")
+        require(source.size <= 30 * 1024 * 1024) { "Choose an image smaller than 30 MB." }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "This file is not a supported image." }
+        var sample = 1
+        while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
+        val decoded = BitmapFactory.decodeByteArray(source, 0, source.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: error("This image could not be decoded.")
+        var bitmap = decoded
+        val maxDimension = 1440
+        if (maxOf(bitmap.width, bitmap.height) > maxDimension) {
+            val scale = maxDimension.toFloat() / maxOf(bitmap.width, bitmap.height)
+            bitmap = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true)
+            if (bitmap !== decoded) decoded.recycle()
+        }
+        var quality = 84
+        var bytes: ByteArray
+        while (true) {
+            bytes = ByteArrayOutputStream().use { output ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+                output.toByteArray()
+            }
+            if (bytes.size <= MAX_IMAGE_BYTES) break
+            if (quality > 58) quality -= 8 else {
+                val smaller = Bitmap.createScaledBitmap(bitmap, (bitmap.width * 0.78f).toInt().coerceAtLeast(1),
+                    (bitmap.height * 0.78f).toInt().coerceAtLeast(1), true)
+                if (bitmap !== decoded) bitmap.recycle()
+                bitmap = smaller
+                quality = 78
+            }
+        }
+        val preview = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        if (bitmap !== decoded) bitmap.recycle()
+        decoded.recycle()
+        source.fill(0)
+        return PendingImage(java.util.UUID.randomUUID().toString(), "image/jpeg", bytes, preview)
+    }
+
+    private fun onDraftChanged(value: String) {
+        currentConversation?.let { conversation ->
+            drafts[conversation.id] = value
+            schedulePersistOutbox()
+        }
+        if (!suppressTypingChanges) updateTypingFromInput(value)
+    }
+
+    private fun isNetworkConnected(): Boolean {
+        val manager = activity.getSystemService(ConnectivityManager::class.java) ?: return true
+        val network = manager.activeNetwork ?: return false
+        return manager.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
+
+    private fun updateOfflineBanner() {
+        offlineBanner?.visibility = if (isNetworkConnected()) View.GONE else View.VISIBLE
+    }
+
+    private fun setPresence(active: Boolean) {
+        val token = accessToken ?: return
+        scope.launch {
+            runCatching { repository.updatePresence(token, presenceSessionId, active) }
+        }
+    }
+
+    private fun startPresenceHeartbeat() {
+        if (presenceHeartbeatJob?.isActive == true || !isResumed) return
+        presenceHeartbeatJob = scope.launch {
+            while (isActive && isResumed) {
+                delay(PRESENCE_HEARTBEAT_MS)
+                if (isResumed) setPresence(true)
+            }
+        }
+    }
+
+    private fun updateTypingFromInput(value: String) {
+        val conversation = currentConversation ?: return
+        if (value.isBlank() || conversation.messagingBlocked) {
+            typingDebounceJob?.cancel()
+            typingDebounceJob = null
+            if (lastTypingSentAt != 0L) sendTyping(false)
+            lastTypingSentAt = 0L
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (typingDebounceJob?.isActive == true) return
+        if (lastTypingSentAt == 0L || now - lastTypingSentAt >= 3_000L) {
+            typingDebounceJob = scope.launch {
+                delay(350)
+                val stillTyping = currentConversation?.id == conversation.id && !messageInput?.text.isNullOrBlank()
+                if (stillTyping) {
+                    sendTyping(true)
+                    lastTypingSentAt = android.os.SystemClock.elapsedRealtime()
+                }
+            }
+        }
+    }
+
+    private fun sendTyping(typing: Boolean) {
+        val token = accessToken ?: return
+        val conversation = currentConversation ?: return
+        scope.launch { runCatching { repository.setTyping(token, conversation.id, typing) } }
+    }
+
+    private fun retryQueuedMessages() {
+        updateOfflineBanner()
+        if (!isVisible || !isResumed || !isNetworkConnected() || isSending) return
+        val now = System.currentTimeMillis()
+        val queued = pendingMessages.values.asSequence().flatten().firstOrNull { it.delivery == DeliveryState.FAILED } ?: return
+        if (queued.nextRetryAtMillis > now) return
+        val conversation = conversations.firstOrNull { it.id == queued.conversationId }
+        if (conversation == null) {
+            scope.launch {
+                val token = accessToken ?: return@launch
+                runCatching { conversations = repository.getConversations(token) }
+                conversations.firstOrNull { it.id == queued.conversationId }?.let { deliverPendingMessage(it, queued) }
+            }
+        } else deliverPendingMessage(conversation, queued)
+    }
+
+    private fun removePendingMessage(pending: OptimisticChatMessage) {
+        pending.sendJob?.cancel()
+        pendingMessages[pending.conversationId]?.removeAll { it.id == pending.id }
+        if (pendingMessages[pending.conversationId].isNullOrEmpty()) pendingMessages.remove(pending.conversationId)
+        val token = accessToken
+        pending.images.filter { it.uploaded }.forEach { image ->
+            if (token != null) scope.launch { runCatching { repository.cancelAttachment(token, pending.conversationId, image.id) } }
+        }
+        pending.images.forEach { image ->
+            File(outboxDirectory, "image-${image.id}.enc").delete()
+            File(outboxDirectory, "request-${image.id}.enc").delete()
+            imageBitmapCache.remove(image.id)
+            if (!image.bitmap.isRecycled) image.bitmap.recycle()
+        }
+        schedulePersistOutbox()
+        renderMessageBubbles()
+    }
+
+    private fun renderAttachmentPreviews() {
+        val strip = attachmentPreviewStrip ?: return
+        val row = attachmentPreviewRow ?: return
+        row.removeAllViews()
+        strip.visibility = if (selectedImages.isEmpty()) View.GONE else View.VISIBLE
+        selectedImages.forEach { image ->
+            val tile = FrameLayout(activity).apply { contentDescription = "Selected photo" }
+            val picture = ImageView(activity).apply {
+                setImageBitmap(image.bitmap)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = rounded(Color.WHITE, dp(12))
+                clipToOutline = true
+            }
+            tile.addView(picture, FrameLayout.LayoutParams(dp(64), dp(64)))
+            val remove = TextView(activity).apply {
+                text = "×"
+                textSize = 15f
+                gravity = Gravity.CENTER
+                contentDescription = "Remove selected photo"
+                setTextColor(Color.WHITE)
+                background = rounded(Color.rgb(55, 62, 59), dp(16))
+                setOnClickListener {
+                    selectedImages.remove(image)
+                    currentConversation?.let { conversation -> draftImages[conversation.id] = selectedImages.toMutableList() }
+                    removeLocalImage(image)
+                    renderAttachmentPreviews()
+                    schedulePersistOutbox()
+                }
+            }
+            tile.addView(remove, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP or Gravity.END))
+            row.addView(tile, LinearLayout.LayoutParams(dp(68), dp(68)).apply { marginEnd = dp(6) })
+        }
+    }
+
+    private fun schedulePersistOutbox() {
+        persistJob?.cancel()
+        persistJob = scope.launch {
+            delay(250)
+            persistOutbox()
+        }
+    }
+
+    private suspend fun persistOutbox() = withContext(Dispatchers.IO) {
+        fun storeImage(image: PendingImage): StoredChatImage {
+            val encryptedImage = File(outboxDirectory, "image-${image.id}.enc")
+            if (!encryptedImage.exists()) encryptedImage.writeBytes(repository.protectLocalBytes(currentUser.id, image.bytes))
+            val requestFile = if (image.request == null) null else "request-${image.id}.enc"
+            if (image.request != null && requestFile != null) {
+                val json = Json.encodeToString(image.request!!).toByteArray(Charsets.UTF_8)
+                File(outboxDirectory, requestFile).writeBytes(repository.protectLocalBytes(currentUser.id, json))
+            } else File(outboxDirectory, "request-${image.id}.enc").delete()
+            return StoredChatImage(image.id, image.mediaType, encryptedImage.name, image.uploaded, requestFile)
+        }
+        val pending = pendingMessages.values.flatten().map { item ->
+            StoredPendingMessage(
+                id = item.id, conversationId = item.conversationId, text = item.text, createdAt = item.createdAt,
+                expectedSafetyNumber = item.expectedSafetyNumber, deliveryAttempt = item.deliveryAttempt,
+                nextRetryAtMillis = item.nextRetryAtMillis, prepared = item.prepared,
+                images = item.images.map(::storeImage)
+            )
+        }
+        val storedDrafts = drafts.map { (conversationId, text) ->
+            StoredChatDraft(conversationId, text, draftImages[conversationId].orEmpty().map(::storeImage))
+        }
+        val json = Json.encodeToString(StoredChatOutbox(pending, storedDrafts)).toByteArray(Charsets.UTF_8)
+        val encrypted = repository.protectLocalBytes(currentUser.id, json)
+        val temporary = File(outboxDirectory, "state.tmp")
+        temporary.writeBytes(encrypted)
+        val target = File(outboxDirectory, "state.enc")
+        if (!temporary.renameTo(target)) {
+            target.delete()
+            check(temporary.renameTo(target)) { "Could not save the chat outbox." }
+        }
+    }
+
+    private fun restoreOutbox() {
+        scope.launch(Dispatchers.IO) {
+            val stateFile = File(outboxDirectory, "state.enc")
+            val restored = runCatching {
+                val plaintext = repository.unprotectLocalBytes(currentUser.id, stateFile.readBytes())
+                Json.decodeFromString<StoredChatOutbox>(String(plaintext, Charsets.UTF_8))
+            }.getOrNull() ?: return@launch
+            fun restoreImage(stored: StoredChatImage): PendingImage? = runCatching {
+                val bytes = repository.unprotectLocalBytes(currentUser.id, File(outboxDirectory, stored.fileName).readBytes())
+                val request = stored.requestFileName?.let { name ->
+                    val encoded = repository.unprotectLocalBytes(currentUser.id, File(outboxDirectory, name).readBytes())
+                    Json.decodeFromString<ChatAttachmentRequest>(String(encoded, Charsets.UTF_8))
+                }
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+                PendingImage(stored.id, stored.mediaType, bytes, bitmap, request, stored.uploaded)
+            }.getOrNull()
+            val loadedPending = restored.pending.mapNotNull { item ->
+                val images = item.images.mapNotNull(::restoreImage).toMutableList()
+                OptimisticChatMessage(
+                    id = item.id, conversationId = item.conversationId, text = item.text, createdAt = item.createdAt,
+                    expectedSafetyNumber = item.expectedSafetyNumber, delivery = DeliveryState.FAILED,
+                    prepared = item.prepared, images = images, deliveryAttempt = item.deliveryAttempt,
+                    nextRetryAtMillis = item.nextRetryAtMillis
+                )
+            }
+            val loadedDrafts = restored.drafts.associate { draft ->
+                draft.conversationId to (draft.text to draft.images.mapNotNull(::restoreImage).toMutableList())
+            }
+            withContext(Dispatchers.Main) {
+                loadedPending.forEach { pending -> pendingMessages.getOrPut(pending.conversationId) { mutableListOf() }.add(pending) }
+                loadedDrafts.forEach { (id, draft) -> drafts[id] = draft.first; draftImages[id] = draft.second }
+                currentConversation?.id?.let { id ->
+                    messageInput?.setText(drafts[id].orEmpty())
+                    selectedImages.clear()
+                    selectedImages.addAll(draftImages[id].orEmpty())
+                    renderAttachmentPreviews()
+                }
+                renderMessageBubbles()
+                retryQueuedMessages()
+            }
+        }
+    }
+
+    private fun imageFile(image: PendingImage) = File(outboxDirectory, "image-${image.id}.enc")
+
+    private fun removeLocalImage(image: PendingImage) {
+        File(outboxDirectory, "image-${image.id}.enc").delete()
+        File(outboxDirectory, "request-${image.id}.enc").delete()
+        image.bitmap.recycle()
+    }
+
     fun handleBackPressed(): Boolean {
         if (currentConversation == null) return false
+        currentConversation?.let { conversation -> draftImages[conversation.id] = selectedImages.toMutableList() }
+        typingDebounceJob?.cancel()
+        sendTyping(false)
+        lastTypingSentAt = 0L
         currentConversation = null
         displayedMessages.clear()
+        lastFetchedMessageId = null
+        HereBuyPush.setActiveConversation(activity, null)
+        selectedImages.clear()
+        renderAttachmentPreviews()
         renderCurrentScreen()
         refreshInbox()
         return true
     }
 
-    fun startConversationWithUser(recipientId: String, listingId: String? = null) {
+    fun startConversationWithUser(recipientId: String, listingId: String) {
         val token = accessToken ?: return
         scope.launch {
             try {
@@ -181,6 +747,24 @@ class ChatScreen(
         }
     }
 
+    fun openConversationFromNotification(conversationId: String) {
+        val token = accessToken ?: return
+        scope.launch {
+            try {
+                while (isRefreshing) delay(50)
+                conversations = repository.getConversations(token)
+                updateUnreadCount()
+                val conversation = conversations.firstOrNull { it.id == conversationId }
+                    ?: throw IllegalStateException("This conversation is no longer available.")
+                openConversation(conversation)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Toast.makeText(activity, error.localizedMessage ?: "Could not open that conversation.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun refreshInbox() {
         if (!isVisible || isRefreshing) return
         val token = accessToken ?: run {
@@ -188,12 +772,14 @@ class ChatScreen(
             return
         }
         isRefreshing = true
-        renderStatus("Preparing encrypted chats…")
+        if (conversations.isEmpty() && currentConversation == null) renderStatus("Preparing encrypted chats…")
         scope.launch {
             var ready = false
             try {
                 identity = repository.ensureIdentity(token, currentUser.id)
                 conversations = repository.getConversations(token)
+                updateUnreadCount()
+                refreshLatestPreviews(token)
                 if (currentConversation == null) {
                     renderConversationList()
                 } else {
@@ -219,16 +805,24 @@ class ChatScreen(
         isRefreshing = true
         scope.launch {
             try {
+                val updated = repository.getConversation(activeToken, conversation.id)
+                if (currentConversation?.id != conversation.id) return@launch
+                currentConversation = updated
+                updateConversationInInbox(updated)
                 val keyCheckWasUnavailable = peerKeyCheckUnavailable
                 checkConversationKey(activeToken, conversation)
+                if (currentConversation?.id != conversation.id) return@launch
                 renderConversation()
                 if (keyCheckWasUnavailable && !peerKeyCheckUnavailable && !peerKeyChanged) {
                     displayedMessages.clear()
+                    lastFetchedMessageId = null
+                    forceScrollToLatest = true
                 }
-                val cursor = displayedMessages.lastOrNull()?.message?.id
-                val newMessages = repository.getMessages(activeToken, conversation.id, cursor)
+                val newMessages = repository.getMessages(activeToken, conversation.id, lastFetchedMessageId)
                 if (newMessages.isNotEmpty()) {
                     val decrypted = repository.decryptMessages(activeToken, currentUser.id, conversation, newMessages)
+                    if (currentConversation?.id != conversation.id) return@launch
+                    lastFetchedMessageId = newMessages.last().id
                     val trustedMessages = if (peerKeyChanged || peerKeyCheckUnavailable) {
                         decrypted.map { item ->
                             if (item.message.senderId == conversation.peerId) {
@@ -237,7 +831,21 @@ class ChatScreen(
                         }
                     } else decrypted
                     appendMessages(trustedMessages)
+                    trustedMessages.lastOrNull { it.message.senderId == conversation.peerId }?.let { item ->
+                        repository.markDelivered(activeToken, conversation.id, item.message.id)
+                    }
+                    displayedMessages.lastOrNull { it.text != null && !it.verificationFailed && !it.untrustedIdentity }?.let {
+                        repository.markRead(activeToken, conversation.id, it.message.id)
+                        val afterRead = repository.getConversation(activeToken, conversation.id)
+                        if (currentConversation?.id == conversation.id) {
+                            currentConversation = afterRead
+                            updateConversationInInbox(afterRead)
+                            updateUnreadCount()
+                        }
+                    }
                 }
+                marketplaceEvents = repository.getMarketplaceEvents(activeToken, conversation.id)
+                refreshPickupState(activeToken, conversation)
                 renderConversation()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -256,9 +864,84 @@ class ChatScreen(
         pollingJob = scope.launch {
             while (isActive) {
                 delay(POLL_INTERVAL_MS)
+                updateOfflineBanner()
                 if (currentConversation == null) refreshInbox() else refreshMessages()
+                retryQueuedMessages()
             }
         }
+    }
+
+    private suspend fun refreshPickupState(token: String, conversation: ChatConversation) {
+        pickupAppointments = repository.getPickups(token, conversation.id)
+        pickupLocations = repository.getPickupLocations(token, conversation.id)
+        decryptedPickupInstructions.clear()
+        pickupAppointments.forEach { item ->
+            runCatching {
+                repository.decryptStructuredPayload(
+                    token, currentUser.id, conversation, item.payloadId, item.creatorId,
+                    item.senderKeyVersion, item.recipientKeyVersion, item.ciphertextForSender,
+                    item.ciphertextForRecipient, item.signature, item.createdAt
+                )
+            }.getOrNull()?.let { decryptedPickupInstructions[item.id] = it }
+        }
+        decryptedPickupLocations.clear()
+        pickupLocations.filter { it.status == "CURRENT" && it.payloadId != null &&
+            it.senderKeyVersion != null && it.recipientKeyVersion != null && it.ciphertextForSender != null &&
+            it.ciphertextForRecipient != null && it.signature != null
+        }.forEach { item ->
+            runCatching {
+                repository.decryptStructuredPayload(
+                    token, currentUser.id, conversation, item.payloadId!!, item.sellerId,
+                    item.senderKeyVersion!!, item.recipientKeyVersion!!, item.ciphertextForSender!!,
+                    item.ciphertextForRecipient!!, item.signature!!, item.createdAt
+                )
+            }.getOrNull()?.let { text ->
+                runCatching { Json.decodeFromString<PrivatePickupPointContent>(text) }
+                    .getOrNull()?.let { decryptedPickupLocations[item.id] = it }
+            }
+        }
+        pickupExtensions = buildList {
+            pickupAppointments.map { it.reservationId }.distinct().forEach { reservationId ->
+                runCatching { repository.getExtensions(token, conversation.id, reservationId) }
+                    .getOrNull()?.let(::addAll)
+            }
+            marketplaceEvents.mapNotNull { it.reservation?.id }.distinct().forEach { reservationId ->
+                if (none { it.reservationId == reservationId }) {
+                    runCatching { repository.getExtensions(token, conversation.id, reservationId) }
+                        .getOrNull()?.let(::addAll)
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshLatestPreviews(token: String) {
+        val keyCache = mutableMapOf<String, Map<Int, ChatPublicKey>>()
+        val presentIds = conversations.mapTo(mutableSetOf()) { it.id }
+        latestPreviews.keys.retainAll(presentIds)
+        conversations.forEach { conversation ->
+            val latest = conversation.latestMessage ?: run {
+                latestPreviews.remove(conversation.id)
+                return@forEach
+            }
+            runCatching {
+                repository.decryptMessages(token, currentUser.id, conversation, listOf(latest), keyCache).firstOrNull()
+            }.getOrNull()?.let { latestPreviews[conversation.id] = it }
+        }
+    }
+
+    private fun updateUnreadCount() {
+        onUnreadCountChanged(conversations.sumOf { it.unreadCount })
+    }
+
+    private fun updateConversationInInbox(updated: ChatConversation) {
+        conversations = conversations.map { if (it.id == updated.id) updated else it }
+            .sortedByDescending { it.updatedAt }
+        updateUnreadCount()
+    }
+
+    private fun updateActiveConversation() {
+        val id = currentConversation?.id
+        HereBuyPush.setActiveConversation(activity, if (isVisible && isResumed) id else null)
     }
 
     private fun renderCurrentScreen() {
@@ -267,22 +950,71 @@ class ChatScreen(
 
     private fun renderConversationList() {
         val bar = toolbar ?: return
-        bar.removeAllViews()
-        bar.addView(
-            label("Messages", 23f, Color.rgb(28, 42, 35), bold = true),
-            LinearLayout.LayoutParams(0, -2, 1f)
-        )
-        val newChat = Button(activity).apply {
-            text = "New chat"
-            isAllCaps = false
-            textSize = 14f
-            setTextColor(GREEN)
-            background = rounded(Color.rgb(232, 244, 235), dp(18))
-            stateListAnimator = null
-            setOnClickListener { showNewChatDialog() }
+        if (!searchActive || currentSearchInput == null) {
+            bar.removeAllViews()
+            if (searchActive) {
+                val input = EditText(activity).apply {
+                    hint = "Search people, listings, messages"
+                    textSize = 15f
+                    setTextColor(INK)
+                    setHintTextColor(MUTED)
+                    background = outlined(Color.WHITE, dp(22), BORDER)
+                    setPadding(dp(12), 0, dp(12), 0)
+                    setSingleLine(true)
+                    imeOptions = EditorInfo.IME_ACTION_SEARCH
+                    setText(searchQuery)
+                }
+                currentSearchInput = input
+                input.addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                        searchQuery = s?.toString().orEmpty()
+                        renderConversationList()
+                    }
+                    override fun afterTextChanged(s: Editable?) = Unit
+                })
+                bar.addView(input, LinearLayout.LayoutParams(0, dp(46), 1f))
+                bar.addView(label("×", 28f, INK).apply {
+                    gravity = Gravity.CENTER
+                    contentDescription = if (searchQuery.isBlank()) "Close search" else "Clear search"
+                    setOnClickListener {
+                        if (searchQuery.isNotBlank()) input.setText("") else {
+                            searchActive = false
+                            currentSearchInput = null
+                            renderConversationList()
+                        }
+                    }
+                }, LinearLayout.LayoutParams(dp(42), dp(48)))
+                input.requestFocus()
+                input.setSelection(input.text.length)
+            } else {
+                currentSearchInput = null
+                bar.addView(label("Messages", 23f, Color.rgb(28, 42, 35), bold = true),
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                bar.addView(label("⌕", 27f, INK).apply {
+                    gravity = Gravity.CENTER
+                    contentDescription = "Search conversations"
+                    setOnClickListener {
+                        searchActive = true
+                        renderConversationList()
+                        currentSearchInput?.let { field ->
+                            field.requestFocus()
+                            (activity.getSystemService(Activity.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                                ?.showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                        }
+                    }
+                }, LinearLayout.LayoutParams(dp(42), dp(48)))
+            }
+            bar.addView(label("⋮", 28f, INK).apply {
+                gravity = Gravity.CENTER
+                contentDescription = "Message and privacy settings"
+                setOnClickListener { showInboxOptions(this) }
+            }, LinearLayout.LayoutParams(dp(40), dp(48)))
         }
-        bar.addView(newChat, LinearLayout.LayoutParams(-2, dp(42)))
         composer?.visibility = View.GONE
+        listingStrip?.visibility = View.GONE
+        suggestionsScroll?.visibility = View.GONE
+        attachmentPreviewStrip?.visibility = View.GONE
         messagesScroll?.visibility = View.GONE
 
         val container = body ?: return
@@ -293,55 +1025,254 @@ class ChatScreen(
         val list = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
         }
-        val description = label("Private conversations about local finds, with messages encrypted on your device.", 14f, MUTED)
-        list.addView(description, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        list.addView(renderConversationFilters(), LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(12) })
+        val filtered = filteredConversations()
         if (conversations.isEmpty()) {
-            val empty = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(24), dp(34), dp(24), dp(34))
-                background = rounded(Color.WHITE, dp(18))
-            }
-            empty.addView(label("No chats yet", 19f, Color.rgb(35, 51, 42), bold = true))
-            empty.addView(label("Start a conversation with a neighbour by their username.", 14f, MUTED).apply {
-                gravity = Gravity.CENTER
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-            list.addView(empty, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            val empty = emptyInboxCard(
+                "No messages yet",
+                "Explore nearby items and enquire with a seller to start a private conversation.",
+                showExploreButton = true
+            )
+            list.addView(empty, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
+        } else if (filtered.isEmpty()) {
+            val searching = searchQuery.isNotBlank()
+            val empty = emptyInboxCard(
+                if (searching) "No results found" else "No ${selectedFilter.label.lowercase()} chats",
+                if (searching) "Try a different name, listing, or message." else "Your conversations will appear here."
+            )
+            if (searching) empty.addView(actionChip("Clear search") {
+                currentSearchInput?.setText("")
+            }, LinearLayout.LayoutParams(-2, dp(42)).apply { topMargin = dp(12) })
+            list.addView(empty,
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
         } else {
-            conversations.forEach { conversation ->
-                val row = LinearLayout(activity).apply {
+            filtered.forEach { conversation ->
+                val card = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(dp(16), dp(14), dp(16), dp(14))
-                    background = rounded(Color.WHITE, dp(16))
+                    setPadding(dp(14), dp(13), dp(14), dp(13))
+                    background = rounded(Color.WHITE, dp(18))
                     isClickable = true
                     isFocusable = true
                     setOnClickListener { openConversation(conversation) }
                 }
-                row.addView(label(conversation.peerDisplayName, 16f, Color.rgb(32, 46, 37), bold = true))
-                val subtitle = conversation.listingTitle?.let { "About $it · End-to-end encrypted" }
-                    ?: "End-to-end encrypted"
-                row.addView(label(subtitle, 13f, MUTED).apply { maxLines = 1 },
-                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-                row.addView(label("Open to read messages", 13f, GREEN),
-                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-                list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
+                val titleRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                titleRow.addView(avatarWithPresence(conversation.peerDisplayName, 46, conversation.peerOnline), LinearLayout.LayoutParams(dp(46), dp(46)))
+                val titleDetails = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                titleDetails.addView(label(conversation.peerDisplayName, 16f, INK, bold = true).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                titleDetails.addView(label(inboxPreview(conversation), 13f, MUTED).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+                titleRow.addView(titleDetails, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(11) })
+                val time = conversation.latestMessage?.createdAt ?: conversation.updatedAt
+                titleRow.addView(label(formatInboxTime(time), 11f, MUTED))
+                if (conversation.unreadCount > 0) {
+                    titleRow.addView(label(if (conversation.unreadCount > 99) "99+" else conversation.unreadCount.toString(), 11f, Color.WHITE, true).apply {
+                        gravity = Gravity.CENTER
+                        minWidth = dp(22)
+                        setPadding(dp(5), dp(4), dp(5), dp(4))
+                        background = rounded(GREEN, dp(18))
+                    }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(7) })
+                }
+                card.addView(titleRow)
+                if (conversation.listingId != null) {
+                    val listingRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(11), 0, 0)
+                    }
+                    listingRow.addView(inboxThumbnail(conversation), LinearLayout.LayoutParams(dp(48), dp(48)))
+                    val listingDetails = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                    listingDetails.addView(label(conversation.listingTitle ?: "Marketplace listing", 13f, INK, true).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    val price = conversation.listingPrice?.let { "₹" + java.text.NumberFormat.getNumberInstance(Locale("en", "IN")).format(it) }
+                        ?: "Price unavailable"
+                    listingDetails.addView(label(price, 12f, GREEN, true), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
+                    listingRow.addView(listingDetails, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
+                    val role = if (conversation.buyerId == currentUser.id) "Buying" else if (conversation.sellerId == currentUser.id) "Selling" else ""
+                    if (role.isNotEmpty()) listingRow.addView(label(role, 11f, MUTED))
+                    card.addView(listingRow)
+                }
+                list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
             }
         }
         scroll.addView(list, FrameLayout.LayoutParams(-1, -2))
         container.addView(scroll, FrameLayout.LayoutParams(-1, -1))
     }
 
+    private fun renderConversationFilters(): LinearLayout = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        listOf(ConversationFilter.ALL, ConversationFilter.BUYING, ConversationFilter.SELLING).forEach { filter ->
+            val selected = selectedFilter == filter
+            val chip = label(filter.label, 13f, if (selected) Color.WHITE else INK, selected).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(16), 0, dp(16), 0)
+                background = rounded(if (selected) GREEN else Color.WHITE, dp(20))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    selectedFilter = filter
+                    renderConversationList()
+                }
+            }
+            addView(chip, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                if (filter != ConversationFilter.ALL) marginStart = dp(8)
+            })
+        }
+    }
+
+    private fun filteredConversations(): List<ChatConversation> = conversations.filter { conversation ->
+        val matchesFilter = when (selectedFilter) {
+            ConversationFilter.ALL -> true
+            ConversationFilter.BUYING -> conversation.buyerId == currentUser.id
+            ConversationFilter.SELLING -> conversation.sellerId == currentUser.id
+        }
+        val query = searchQuery.trim().lowercase(Locale.ROOT)
+        matchesFilter && (query.isBlank() || listOfNotNull(
+            conversation.peerDisplayName,
+            conversation.peerUsername,
+            conversation.listingTitle,
+            latestPreviews[conversation.id]?.text
+        ).any { it.lowercase(Locale.ROOT).contains(query) })
+    }
+
+    private fun emptyInboxCard(title: String, description: String, showExploreButton: Boolean = false): LinearLayout =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(30), dp(24), dp(30))
+            background = rounded(Color.WHITE, dp(18))
+            addView(label(title, 19f, Color.rgb(35, 51, 42), bold = true))
+            addView(label(description, 14f, MUTED).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            if (showExploreButton) {
+                addView(actionChip("Explore map") { onExploreMap() },
+                    LinearLayout.LayoutParams(-2, dp(44)).apply { topMargin = dp(16) })
+            }
+        }
+
+    private fun inboxPreview(conversation: ChatConversation): String {
+        if (conversation.peerTyping) return "Typing…"
+        val latest = conversation.latestMessage ?: return "Start your enquiry"
+        val decrypted = latestPreviews[conversation.id]
+            ?: return if (conversation.unreadCount > 0) "New encrypted message" else "Encrypted message"
+        val text = decrypted.text
+        return when {
+            decrypted.untrustedIdentity -> "Verify chat security to preview"
+            decrypted.verificationFailed -> "Message could not be verified"
+            text == null -> "Message cannot be decrypted on this device"
+            text.isBlank() && decrypted.attachmentIds.isNotEmpty() -> "Photo"
+            decrypted.attachmentIds.isNotEmpty() -> (if (latest.senderId == currentUser.id) "You: " else "") + "Photo · " + text.replace('\n', ' ')
+            else -> (if (latest.senderId == currentUser.id) "You: " else "") + text.replace('\n', ' ')
+        }
+    }
+
+    private fun formatInboxTime(value: String): String {
+        val dateTime = messageTime(value) ?: return ""
+        return when (dateTime.toLocalDate()) {
+            java.time.LocalDate.now() -> dateTime.format(DateTimeFormatter.ofPattern("h:mm a"))
+            java.time.LocalDate.now().minusDays(1) -> "Yesterday"
+            else -> dateTime.format(DateTimeFormatter.ofPattern("d MMM"))
+        }
+    }
+
+    private fun inboxThumbnail(conversation: ChatConversation): View {
+        val id = conversation.listingId
+        val existing = id?.let { thumbnailCache[it] }
+        val image = android.widget.ImageView(activity).apply {
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            background = rounded(PALE_GREEN, dp(12))
+            clipToOutline = true
+            contentDescription = conversation.listingTitle ?: "Listing photo"
+            existing?.let(::setImageBitmap)
+        }
+        if (id != null && !thumbnailCache.containsKey(id) && !conversation.listingThumbnail.isNullOrBlank()) {
+            scope.launch {
+                thumbnailCache[id] = decodeThumbnail(conversation.listingThumbnail)
+                if (isVisible && currentConversation == null && root != null) renderConversationList()
+            }
+        }
+        return image
+    }
+
+    private fun showInboxOptions(anchor: View) {
+        val menu = android.widget.PopupMenu(activity, anchor)
+        val showPreviews = notificationPreferences.getBoolean(SHOW_CHAT_PREVIEWS, false)
+        menu.menu.add(if (showPreviews) "Hide names and item in notifications" else "Show names and item in notifications")
+            .setOnMenuItemClickListener {
+                notificationPreferences.edit().putBoolean(SHOW_CHAT_PREVIEWS, !showPreviews).apply()
+                onChatPreviewPreferenceChanged()
+                true
+            }
+        val hidden = chatPreferences.getBoolean("hide_presence:${currentUser.id}", false)
+        menu.menu.add(if (hidden) "Show online and last-seen status" else "Hide online and last-seen status")
+            .setOnMenuItemClickListener {
+                val token = accessToken
+                if (token != null) scope.launch {
+                    try {
+                        repository.setPresenceHidden(token, !hidden)
+                        chatPreferences.edit().putBoolean("hide_presence:${currentUser.id}", !hidden).apply()
+                    } catch (cancelled: CancellationException) { throw cancelled
+                    } catch (error: Exception) {
+                        Toast.makeText(activity, error.localizedMessage ?: "Could not update presence privacy.", Toast.LENGTH_LONG).show()
+                    }
+                }
+                true
+            }
+        menu.show()
+    }
+
     private fun openConversation(conversation: ChatConversation) {
         val token = accessToken ?: return
+        currentConversation?.let { old -> if (old.id != conversation.id) draftImages[old.id] = selectedImages.toMutableList() }
         currentConversation = conversation
+        marketplaceEvents = emptyList()
+        pickupAppointments = emptyList()
+        pickupLocations = emptyList()
+        pickupExtensions = emptyList()
+        decryptedPickupInstructions.clear()
+        decryptedPickupLocations.clear()
+        typingDebounceJob?.cancel()
+        lastTypingSentAt = 0L
+        selectedImages.clear()
+        selectedImages.addAll(draftImages[conversation.id].orEmpty())
+        suppressTypingChanges = true
+        messageInput?.setText(drafts[conversation.id].orEmpty())
+        suppressTypingChanges = false
+        renderAttachmentPreviews()
         displayedMessages.clear()
+        lastFetchedMessageId = null
+        forceScrollToLatest = true
         activeSafetyNumber = null
         peerKeyChanged = false
         peerKeyCheckUnavailable = true
+        updateActiveConversation()
         renderConversation()
         scope.launch {
             try {
                 identity = repository.ensureIdentity(token, currentUser.id)
+                conversation.listingId?.let { listingId ->
+                    try {
+                        val listing = repository.getListing(token, listingId)
+                        listingCache[listingId] = listing
+                        loadThumbnail(listing)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Conversation history remains available if its listing was removed.
+                        loadThumbnail(listingId, conversation.listingThumbnail)
+                    }
+                }
+                if (currentConversation?.id != conversation.id) return@launch
                 checkConversationKey(token, conversation)
                 renderConversation()
                 refreshMessages(token)
@@ -359,97 +1290,1671 @@ class ChatScreen(
         val conversation = currentConversation ?: return
         val bar = toolbar ?: return
         bar.removeAllViews()
-        val back = TextView(activity).apply {
-            text = "‹"
-            textSize = 34f
+        bar.addView(label("‹", 36f, INK).apply {
             gravity = Gravity.CENTER
-            setTextColor(GREEN)
             contentDescription = "Back to messages"
             setOnClickListener { handleBackPressed() }
+        }, LinearLayout.LayoutParams(dp(40), dp(48)))
+        bar.addView(avatarWithPresence(conversation.peerDisplayName, 44, conversation.peerOnline), LinearLayout.LayoutParams(dp(44), dp(44)))
+        val title = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        title.addView(label(conversation.peerDisplayName, 17f, INK, true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        title.addView(label(when {
+            peerKeyChanged -> "Security key changed"
+            peerKeyCheckUnavailable -> "Checking chat security"
+            else -> "End-to-end encrypted"
+        }, 12f, if (peerKeyChanged) Color.rgb(185, 65, 45) else GREEN))
+        typingAnimator?.cancel()
+        typingAnimator = null
+        val liveStatus = when {
+            conversation.peerTyping -> "${conversation.peerDisplayName} is typing  • • •"
+            conversation.peerOnline -> "Online"
+            else -> formatLastSeen(conversation.peerLastSeenAt)
         }
-        bar.addView(back, LinearLayout.LayoutParams(dp(40), dp(44)))
-        val titleColumn = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        titleColumn.addView(label(conversation.peerDisplayName, 17f, Color.rgb(28, 42, 35), bold = true))
-        titleColumn.addView(
-            label(
-                when {
-                    peerKeyChanged -> "Security key changed · verify before chatting"
-                    peerKeyCheckUnavailable -> "Could not verify key · chatting paused"
-                    else -> "End-to-end encrypted · verify key"
-                },
-                12f,
-                if (peerKeyChanged || peerKeyCheckUnavailable) Color.rgb(185, 65, 45) else GREEN
-            )
-        )
-        bar.addView(titleColumn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(4) })
-        val verify = TextView(activity).apply {
-            text = "Verify"
-            textSize = 13f
-            setTextColor(GREEN)
-            contentDescription = "Verify chat safety number"
-            setPadding(dp(8), dp(10), dp(4), dp(10))
-            setOnClickListener { showSafetyNumber(conversation) }
+        if (liveStatus.isNotBlank()) {
+            val status = label(liveStatus, 11f, if (conversation.peerOnline || conversation.peerTyping) GREEN else MUTED)
+            title.addView(status)
+            if (conversation.peerTyping) {
+                typingAnimator = ObjectAnimator.ofFloat(status, View.ALPHA, 0.42f, 1f).apply {
+                    duration = 700
+                    repeatCount = ObjectAnimator.INFINITE
+                    repeatMode = ObjectAnimator.REVERSE
+                    start()
+                }
+            }
         }
-        bar.addView(verify, LinearLayout.LayoutParams(-2, dp(42)))
-        val reset = Button(activity).apply {
-            text = "Inbox"
-            isAllCaps = false
-            textSize = 13f
-            setTextColor(MUTED)
-            background = null
-            setOnClickListener { handleBackPressed() }
-        }
-        bar.addView(reset, LinearLayout.LayoutParams(-2, dp(42)))
-
+        bar.addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+        bar.addView(label("⋮", 28f, INK).apply {
+            gravity = Gravity.CENTER
+            contentDescription = "Chat options"
+            setOnClickListener {
+                android.widget.PopupMenu(activity, this).apply {
+                    menu.add("Verify safety number").setOnMenuItemClickListener { showSafetyNumber(conversation); true }
+                    menu.add(if (conversation.blockedByMe) "Unblock user" else "Block user").setOnMenuItemClickListener {
+                        val token = accessToken
+                        if (token != null) scope.launch {
+                            try {
+                                val updated = repository.setBlocked(token, conversation.id, !conversation.blockedByMe)
+                                if (currentConversation?.id == conversation.id) { currentConversation = updated; renderConversation() }
+                            } catch (cancelled: CancellationException) { throw cancelled
+                            } catch (error: Exception) { Toast.makeText(activity, error.localizedMessage ?: "Could not update blocking.", Toast.LENGTH_LONG).show() }
+                        }
+                        true
+                    }
+                    menu.add("Back to messages").setOnMenuItemClickListener { handleBackPressed(); true }
+                    show()
+                }
+            }
+        }, LinearLayout.LayoutParams(dp(40), dp(48)))
+        renderListingCard(conversation)
+        renderQuickSuggestions(conversation)
         messagesScroll?.visibility = View.VISIBLE
         composer?.visibility = View.VISIBLE
-        sendButton?.isEnabled = !peerKeyChanged && !peerKeyCheckUnavailable
+        attachmentPreviewStrip?.visibility = if (selectedImages.isEmpty()) View.GONE else View.VISIBLE
+        renderAttachmentPreviews()
+        sendButton?.isEnabled = !isSending && !peerKeyChanged && !peerKeyCheckUnavailable && !conversation.messagingBlocked
+        attachmentButton?.isEnabled = !conversation.messagingBlocked
+        attachmentButton?.alpha = if (conversation.messagingBlocked) 0.4f else 1f
+        messageInput?.isEnabled = !conversation.messagingBlocked
+        messageInput?.hint = if (conversation.messagingBlocked) "Messaging is blocked" else "Type a message\u2026"
         body?.let { container ->
-            container.removeAllViews()
-            messagesScroll?.let { container.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+            if (messagesScroll?.parent != container) {
+                container.removeAllViews()
+                messagesScroll?.let { container.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+            }
         }
         renderMessageBubbles()
     }
 
-    private fun renderMessageBubbles() {
-        val column = messagesColumn ?: return
-        column.removeAllViews()
-        if (displayedMessages.isEmpty()) {
-            column.addView(label("Messages are encrypted before they leave this device.", 13f, MUTED).apply {
+    private fun renderListingCard(conversation: ChatConversation) {
+        val strip = listingStrip ?: return
+        strip.removeAllViews()
+        val listingId = conversation.listingId
+        strip.visibility = if (listingId == null) View.GONE else View.VISIBLE
+        if (listingId == null) return
+        val listing = listingCache[listingId]
+        if (!thumbnailCache.containsKey(listingId)) {
+            scope.launch { loadThumbnail(listingId, listing?.photoUrls?.firstOrNull() ?: conversation.listingThumbnail) }
+        }
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = outlined(Color.WHITE, dp(22), BORDER)
+            elevation = dp(2).toFloat()
+        }
+        val thumbnail = listing?.id?.let { thumbnailCache[it] }
+        val thumbnailView: View = if (thumbnail != null) android.widget.ImageView(activity).apply {
+            setImageBitmap(thumbnail)
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            background = rounded(PALE_GREEN, dp(14))
+            clipToOutline = true
+                    contentDescription = listing?.title ?: "Listing photo"
+        } else label("▧", 30f, GREEN).apply {
+            gravity = Gravity.CENTER
+            background = rounded(PALE_GREEN, dp(14))
+            contentDescription = "Listing"
+        }
+        card.addView(thumbnailView, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val info = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        info.addView(label(conversation.listingTitle ?: listing?.title ?: "Listing", 15f, INK, true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        val currency = conversation.listingCurrencyCode ?: listing?.currencyCode ?: "INR"
+        val exponent = conversation.listingCurrencyExponent ?: listing?.currencyExponent ?: 2
+        val minorPrice = conversation.listingPriceMinorUnits ?: listing?.priceMinorUnits ?: 0L
+        val unit = conversation.listingQuantityUnit ?: listing?.quantityUnit ?: "piece"
+        val available = conversation.listingAvailableQuantity ?: listing?.availableQuantity ?: "0"
+        val status = conversation.listingStatus ?: listing?.status ?: "unavailable"
+        val availability = when (status.lowercase()) {
+            "reserved" -> "Reserved"
+            "unavailable" -> "Currently unavailable"
+            "sold" -> "Sold"
+            else -> "${MarketplaceMoney.formatQuantity(available, unit)} available"
+        }
+        val listingMeta = "${MarketplaceMoney.formatMinor(minorPrice, currency, exponent)}/$unit · $availability"
+        info.addView(label(listingMeta, 13f, GREEN, true), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        card.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
+        if (status.lowercase() == "available") {
+            card.addView(actionChip("Offer") { showOfferSheet() }, LinearLayout.LayoutParams(-2, dp(42)).apply { marginStart = dp(6) })
+        }
+        card.addView(actionChip("View listing") { showListing(conversation) }, LinearLayout.LayoutParams(-2, dp(42)).apply { marginStart = dp(8) })
+        strip.addView(card, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun renderQuickSuggestions(conversation: ChatConversation) {
+        val row = suggestionsRow ?: return
+        val scroll = suggestionsScroll ?: return
+        row.removeAllViews()
+        val suggestions = if (conversation.buyerId == currentUser.id) listOf(
+            "Is this still available?", "Is the price negotiable?", "Can I see more photos?", "What quantity is available?"
+        ) else listOf(
+            "Yes, it is available.", "The price is fixed.", "How much do you need?", "Only limited stock is available."
+        )
+        suggestions.forEachIndexed { index, suggestion ->
+            row.addView(TextView(activity).apply {
+                text = suggestion
+                textSize = 12f
+                setTextColor(GREEN)
                 gravity = Gravity.CENTER
-            }, LinearLayout.LayoutParams(-1, dp(56)))
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                background = outlined(Color.WHITE, dp(18), BORDER)
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Use message suggestion: $suggestion"
+                setOnClickListener {
+                    messageInput?.setText(suggestion)
+                    messageInput?.setSelection(suggestion.length)
+                    messageInput?.requestFocus()
+                    (activity.getSystemService(Activity.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                        ?.showSoftInput(messageInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                }
+            }, LinearLayout.LayoutParams(-2, dp(34)).apply { if (index > 0) marginStart = dp(7) })
+        }
+        scroll.visibility = if (messageInput?.hasFocus() == true) View.GONE else View.VISIBLE
+    }
+
+    private fun renderMarketplaceEvent(event: MarketplaceEvent): View {
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = outlined(Color.WHITE, dp(18), Color.rgb(191, 220, 198))
+            elevation = dp(1).toFloat()
+        }
+        fun addLine(value: String, size: Float = 13f, color: Int = INK, bold: Boolean = false) {
+            card.addView(label(value, size, color, bold), LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(4)
+            })
+        }
+        val offer = event.offer
+        if (offer != null) {
+            val statusLabel = when (offer.status) {
+                "PENDING" -> "Pending response"
+                "ACCEPTED" -> "Accepted"
+                "DECLINED" -> "Declined"
+                "WITHDRAWN" -> "Withdrawn"
+                "COUNTERED" -> "Countered"
+                "EXPIRED" -> "Expired"
+                else -> offer.status.lowercase().replaceFirstChar { it.uppercase() }
+            }
+            addLine("PRICE OFFER  ·  $statusLabel", 11f, if (offer.status == "ACCEPTED") GREEN else MUTED, true)
+            addLine(offer.listingTitleSnapshot, 16f, INK, true)
+            addLine("${MarketplaceMoney.formatQuantity(offer.quantity, offer.quantityUnit)} requested")
+            addLine("Listing price: ${MarketplaceMoney.formatMinor(offer.originalUnitPriceMinor, offer.currencyCode, offer.currencyExponent)}/${offer.quantityUnit}")
+            addLine("Original total: ${MarketplaceMoney.formatMinor(offer.originalTotalMinor, offer.currencyCode, offer.currencyExponent)}")
+            addLine("Proposed total: ${MarketplaceMoney.formatMinor(offer.proposedTotalMinor, offer.currencyCode, offer.currencyExponent)}", 15f, GREEN, true)
+            val previous = offer.predecessorId?.let { id -> marketplaceEvents.firstNotNullOfOrNull { it.offer?.takeIf { item -> item.id == id } } }
+            previous?.let {
+                addLine("Previous offer: ${MarketplaceMoney.formatMinor(it.proposedTotalMinor, it.currencyCode, it.currencyExponent)}", 12f, MUTED)
+            }
+            addLine("From ${offer.creatorDisplayName}  ·  ${formatEventDate(offer.createdAt)}", 11f, MUTED)
+            if (offer.status == "PENDING") addLine("Expires ${formatEventDate(offer.expiresAt)}", 11f, MUTED)
+            val actionKey = "offer:${offer.id}"
+            if (offer.status == "PENDING" && isTimestampFuture(offer.expiresAt)) {
+                val actions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                if (offer.recipientId == currentUser.id) {
+                    actions.addView(marketplaceActionButton("Accept", actionKey, !marketplaceActionsInFlight.contains(actionKey)) {
+                        runMarketplaceAction(actionKey) { token, id -> repository.acceptOffer(token, id, offer.id, stableActionKey(offer.id, "accept")) }
+                    }, LinearLayout.LayoutParams(0, dp(44), 1f))
+                    actions.addView(marketplaceActionButton("Counter", actionKey, !marketplaceActionsInFlight.contains(actionKey)) {
+                        showOfferSheet(offer)
+                    }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(6) })
+                    actions.addView(marketplaceActionButton("Decline", actionKey, !marketplaceActionsInFlight.contains(actionKey)) {
+                        runMarketplaceAction(actionKey) { token, id -> repository.declineOffer(token, id, offer.id, stableActionKey(offer.id, "decline")) }
+                    }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(6) })
+                } else if (offer.creatorId == currentUser.id) {
+                    actions.addView(marketplaceActionButton("Withdraw offer", actionKey, !marketplaceActionsInFlight.contains(actionKey)) {
+                        runMarketplaceAction(actionKey) { token, id -> repository.withdrawOffer(token, id, offer.id, stableActionKey(offer.id, "withdraw")) }
+                    }, LinearLayout.LayoutParams(-1, dp(44)))
+                }
+                if (actions.childCount > 0) card.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            }
+        } else {
+            val reservation = event.reservation ?: return card
+            val statusLabel = when (reservation.status) {
+                "ACTIVE" -> "Reserved"
+                "CANCELLED" -> "Reservation cancelled"
+                "EXPIRED" -> "Reservation expired"
+                else -> reservation.status.lowercase().replaceFirstChar { it.uppercase() }
+            }
+            addLine("${if (reservation.status == "ACTIVE") "✓ " else ""}RESERVATION  ·  $statusLabel",
+                11f, if (reservation.status == "ACTIVE") GREEN else MUTED, true)
+            addLine(reservation.listingTitleSnapshot, 16f, INK, true)
+            addLine("${MarketplaceMoney.formatQuantity(reservation.quantity, reservation.quantityUnit)} reserved")
+            addLine("Agreed total: ${MarketplaceMoney.formatMinor(reservation.agreedTotalMinor, reservation.currencyCode, reservation.currencyExponent)}", 15f, GREEN, true)
+            addLine("Expires ${formatEventDate(reservation.expiresAt)}", 11f, MUTED)
+            if (reservation.status == "CANCELLED") addLine("Cancelled ${formatEventDate(reservation.cancelledAt)}", 11f, MUTED)
+            if (reservation.status == "ACTIVE") {
+                val actionKey = "reservation:${reservation.id}"
+                val confirmedPickup = pickupAppointments.firstOrNull {
+                    it.reservationId == reservation.id && it.status == "CONFIRMED"
+                }
+                card.addView(marketplaceActionButton(
+                    if (confirmedPickup == null) "Schedule pickup" else "Request reschedule",
+                    "pickup-schedule:${reservation.id}", true
+                ) { showPickupScheduleSheet(reservation, confirmedPickup?.id) },
+                    LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) })
+                if (reservation.sellerId == currentUser.id) {
+                    val currentLocation = pickupLocations.firstOrNull {
+                        it.reservationId == reservation.id && it.status == "CURRENT"
+                    }
+                    card.addView(marketplaceActionButton(
+                        if (currentLocation == null) "Share pickup location" else "Update pickup location",
+                        "pickup-location:${reservation.id}", true
+                    ) { showPickupLocationOptions(reservation) },
+                        LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(6) })
+                }
+                val extension = pickupExtensions.lastOrNull { it.reservationId == reservation.id && it.status == "PENDING" }
+                extension?.let {
+                    addLine("Reservation extension requested until ${formatEventDate(it.requestedExpiresAt)}", 12f, MUTED, true)
+                    if (it.sellerId == currentUser.id) {
+                        val extensionActions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                        extensionActions.addView(marketplaceActionButton("Approve extension", "extension:${it.id}", true) {
+                            runMarketplaceAction("extension:${it.id}") { token, id ->
+                                repository.respondExtension(token, id, it.id, true, stableActionKey(it.id, "approve"))
+                            }
+                        }, LinearLayout.LayoutParams(0, dp(42), 1f))
+                        extensionActions.addView(marketplaceActionButton("Decline", "extension:${it.id}", true) {
+                            runMarketplaceAction("extension:${it.id}") { token, id ->
+                                repository.respondExtension(token, id, it.id, false, stableActionKey(it.id, "decline"))
+                            }
+                        }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(6) })
+                        card.addView(extensionActions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                    } else addLine("Waiting for seller approval", 12f, MUTED)
+                }
+                card.addView(marketplaceActionButton(
+                    if (marketplaceActionsInFlight.contains(actionKey)) "Cancelling…" else "Cancel reservation",
+                    actionKey, !marketplaceActionsInFlight.contains(actionKey)
+                ) {
+                    runMarketplaceAction(actionKey) { token, id ->
+                        repository.cancelReservation(token, id, reservation.id, stableActionKey(reservation.id, "cancel"))
+                    }
+                }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) })
+            }
+        }
+        return card
+    }
+
+    private fun renderPickupAppointment(item: PickupAppointment): View {
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = outlined(Color.WHITE, dp(18), Color.rgb(191, 220, 198))
+            elevation = dp(1).toFloat()
+        }
+        fun addLine(value: String, size: Float = 13f, color: Int = INK, bold: Boolean = false) {
+            card.addView(label(value, size, color, bold), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        }
+        val state = item.status.lowercase().replaceFirstChar { it.uppercase() }
+        addLine("PICKUP  ·  $state", 11f, if (item.status == "CONFIRMED") GREEN else MUTED, true)
+        addLine(item.listingTitleSnapshot, 16f, INK, true)
+        addLine("${MarketplaceMoney.formatQuantity(item.quantity, item.quantityUnit)} reserved · ${MarketplaceMoney.formatMinor(item.agreedTotalMinor, item.currencyCode, item.currencyExponent)}")
+        addLine(formatEventDate(item.scheduledAt), 15f, INK, true)
+        addLine("Proposed by ${item.creatorDisplayName}", 12f, MUTED)
+        decryptedPickupInstructions[item.id]?.takeIf { it.isNotBlank() }?.let { addLine("Instructions: $it", 12f, MUTED) }
+        if (item.status == "PENDING" && item.recipientId == currentUser.id) {
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(marketplaceActionButton("Confirm", "pickup:${item.id}", true) {
+                runMarketplaceAction("pickup:${item.id}") { token, id ->
+                    repository.pickupAction(token, id, item.id, "confirm", stableActionKey(item.id, "confirm"))
+                }
+            }, LinearLayout.LayoutParams(0, dp(42), 1f))
+            row.addView(marketplaceActionButton("Reschedule", "pickup:${item.id}", true) {
+                reschedulePendingPickup(item)
+            }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(5) })
+            row.addView(marketplaceActionButton("Decline", "pickup:${item.id}", true) {
+                runMarketplaceAction("pickup:${item.id}") { token, id ->
+                    repository.pickupAction(token, id, item.id, "decline", stableActionKey(item.id, "decline"))
+                }
+            }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(5) })
+            card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        } else if (item.status == "PENDING" && item.creatorId == currentUser.id) {
+            card.addView(marketplaceActionButton("Withdraw proposal", "pickup:${item.id}", true) {
+                runMarketplaceAction("pickup:${item.id}") { token, id ->
+                    repository.pickupAction(token, id, item.id, "withdraw", stableActionKey(item.id, "withdraw"))
+                }
+            }, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(8) })
+        } else if (item.status == "CONFIRMED") {
+            addLine("Confirmed by both participants. Pickup does not complete the transaction.", 12f, MUTED)
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(marketplaceActionButton("Request reschedule", "pickup:${item.id}", true) {
+                val reservation = marketplaceEvents.firstNotNullOfOrNull { it.reservation?.takeIf { value -> value.id == item.reservationId } }
+                if (reservation != null) showPickupScheduleSheet(reservation, item.id)
+            }, LinearLayout.LayoutParams(0, dp(42), 1f))
+            row.addView(marketplaceActionButton("Cancel pickup", "pickup:${item.id}", true) {
+                AlertDialog.Builder(activity).setTitle("Cancel pickup appointment?")
+                    .setMessage("This cancels the appointment only. The product reservation stays active.")
+                    .setNegativeButton("Keep pickup", null)
+                    .setPositiveButton("Cancel pickup") { _, _ ->
+                        runMarketplaceAction("pickup:${item.id}") { token, id ->
+                            repository.pickupAction(token, id, item.id, "cancel", stableActionKey(item.id, "cancel"))
+                        }
+                    }.show()
+            }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(6) })
+            card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            pickupLocations.firstOrNull { it.reservationId == item.reservationId && it.status == "CURRENT" }
+                ?.let { location ->
+                    card.addView(marketplaceActionButton("View pickup location", "pickup-view:${location.id}", true) {
+                        decryptedPickupLocations[location.id]?.let(::openPickupMap)
+                            ?: Toast.makeText(activity, "Verify chat security to open this location.", Toast.LENGTH_LONG).show()
+                    }, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(6) })
+                }
+        }
+        return card
+    }
+
+    private fun renderPickupLocation(item: SharedPickupLocation): View {
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = outlined(Color.WHITE, dp(18), Color.rgb(191, 220, 198))
+            elevation = dp(1).toFloat()
+        }
+        fun addLine(value: String, size: Float = 13f, color: Int = INK, bold: Boolean = false) {
+            card.addView(label(value, size, color, bold), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        }
+        addLine("PICKUP LOCATION  ·  ${item.status.lowercase().replaceFirstChar { it.uppercase() }} · v${item.version}",
+            11f, if (item.status == "CURRENT") GREEN else MUTED, true)
+        val details = decryptedPickupLocations[item.id]
+        if (details != null && item.status == "CURRENT") {
+            card.addView(MiniMapPreview(), LinearLayout.LayoutParams(-1, dp(94)).apply { topMargin = dp(8) })
+            addLine(details.title.ifBlank { "Pickup point" }, 15f, INK, true)
+            details.address.takeIf { it.isNotBlank() }?.let { addLine(it, 12f, MUTED) }
+            details.instructions.takeIf { it.isNotBlank() }?.let { addLine("Instructions: $it", 12f, MUTED) }
+            addLine("Shared ${formatEventDate(item.createdAt)} · privately in this chat", 11f, MUTED)
+            val actions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            actions.addView(marketplaceActionButton("View map", "pickup-location:${item.id}", true) {
+                openPickupMap(details)
+            }, LinearLayout.LayoutParams(0, dp(42), 1f))
+            actions.addView(marketplaceActionButton("Get directions", "pickup-location:${item.id}", true) {
+                startExternalDirections(details)
+            }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(6) })
+            card.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            if (item.sellerId == currentUser.id) card.addView(marketplaceActionButton("Revoke location access", "pickup-location:${item.id}", true) {
+                AlertDialog.Builder(activity).setTitle("Revoke this pickup location?")
+                    .setMessage("NearNest will stop returning this encrypted location. The buyer may already have viewed, saved, or copied it.")
+                    .setNegativeButton("Keep shared", null)
+                    .setPositiveButton("Revoke") { _, _ ->
+                        runMarketplaceAction("pickup-location:${item.id}") { token, id ->
+                            repository.revokePickupLocation(token, id, item.id, stableActionKey(item.id, "revoke"))
+                        }
+                    }.show()
+            }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(5) })
+        } else {
+            addLine(if (item.status == "REVOKED") "The seller revoked this location. Previously viewed copies cannot be erased." else "This location version has been replaced.", 12f, MUTED)
+            addLine("Shared ${formatEventDate(item.createdAt)}", 11f, MUTED)
+        }
+        return card
+    }
+
+    private fun reschedulePendingPickup(item: PickupAppointment) {
+        val conversation = currentConversation ?: return
+        val reservation = marketplaceEvents.firstNotNullOfOrNull { it.reservation?.takeIf { value -> value.id == item.reservationId } }
+        if (reservation == null) {
+            Toast.makeText(activity, "Reservation details are unavailable. Refresh and try again.", Toast.LENGTH_LONG).show()
             return
         }
-        displayedMessages.forEach { item ->
-            val isOwnMessage = item.message.senderId == currentUser.id
-            val text = when {
-                item.untrustedIdentity -> "Message hidden until the changed safety number is verified."
-                item.verificationFailed -> "Message signature could not be verified."
-                item.text == null -> "This message cannot be decrypted on this device."
+        runMarketplaceAction("pickup:${item.id}") { token, id ->
+            repository.pickupAction(token, id, item.id, "decline", stableActionKey(item.id, "reschedule-decline"))
+            val confirmed = pickupAppointments.firstOrNull { it.reservationId == item.reservationId && it.status == "CONFIRMED" }
+            showPickupScheduleSheet(reservation, confirmed?.id)
+        }
+    }
+
+    private fun showPickupScheduleSheet(reservation: ProductReservation, rescheduleOfId: String?) {
+        val conversation = currentConversation ?: return
+        if (reservation.status != "ACTIVE") {
+            Toast.makeText(activity, "Pickup scheduling requires an active reservation.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val now = LocalDateTime.now()
+        var selectedDate = now.plusHours(2).toLocalDate()
+        var selectedTime = now.plusHours(2).withMinute(0).withSecond(0).withNano(0).toLocalTime()
+        var submitting = false
+        val dialog = Dialog(activity)
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = rounded(Color.WHITE, dp(22))
+        }
+        content.addView(label(if (rescheduleOfId == null) "Schedule pickup" else "Request a new pickup time", 20f, INK, true))
+        val listingImage = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = "Reserved product thumbnail"
+            setImageResource(android.R.drawable.ic_menu_gallery)
+        }
+        reservation.listingId?.let { id ->
+            thumbnailCache[id]?.let(listingImage::setImageBitmap)
+            listingCache[id]?.let { listing ->
+                if (thumbnailCache[id] == null) scope.launch { loadThumbnail(listing) }
+            }
+        }
+        val summary = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(listingImage, LinearLayout.LayoutParams(dp(68), dp(68)))
+            val textColumn = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            textColumn.addView(label(reservation.listingTitleSnapshot, 15f, INK, true))
+            textColumn.addView(label("${MarketplaceMoney.formatQuantity(reservation.quantity, reservation.quantityUnit)} · ${MarketplaceMoney.formatMinor(reservation.agreedTotalMinor, reservation.currencyCode, reservation.currencyExponent)}", 12f, MUTED))
+            addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+        }
+        content.addView(summary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        content.addView(label("Reservations are held until ${formatEventDate(reservation.expiresAt)}. Times are shown in your local timezone.", 12f, MUTED),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        val dateButton = Button(activity).apply { isAllCaps = false; setTextColor(GREEN) }
+        val timeButton = Button(activity).apply { isAllCaps = false; setTextColor(GREEN) }
+        fun updateLabels() {
+            dateButton.text = selectedDate.format(DateTimeFormatter.ofPattern("EEE, d MMM yyyy"))
+            timeButton.text = selectedTime.format(DateTimeFormatter.ofPattern("h:mm a"))
+        }
+        content.addView(dateButton, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+        content.addView(timeButton, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(4) })
+        dateButton.setOnClickListener {
+            val picker = DatePickerDialog(activity, { _, year, month, day ->
+                selectedDate = LocalDate.of(year, month + 1, day)
+                updateLabels()
+            }, selectedDate.year, selectedDate.monthValue - 1, selectedDate.dayOfMonth)
+            picker.datePicker.minDate = System.currentTimeMillis()
+            val expiry = parseInstant(reservation.expiresAt)?.toEpochMilli() ?: System.currentTimeMillis() + 30L * 86_400_000
+            picker.datePicker.maxDate = expiry + 72L * 60 * 60 * 1000
+            picker.show()
+        }
+        timeButton.setOnClickListener {
+            TimePickerDialog(activity, { _, hour, minute ->
+                selectedTime = LocalTime.of(hour, minute)
+                updateLabels()
+            }, selectedTime.hour, selectedTime.minute, false).show()
+        }
+        updateLabels()
+        val instructions = EditText(activity).apply {
+            hint = "Optional pickup instructions (end-to-end encrypted)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 2
+            maxLines = 4
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = outlined(Color.WHITE, dp(12), BORDER)
+        }
+        content.addView(instructions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        val error = label("", 12f, Color.rgb(178, 55, 39))
+        content.addView(error, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        val submit = Button(activity).apply {
+            text = "Propose pickup"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(GREEN)
+        }
+        content.addView(submit, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(10) })
+        submit.setOnClickListener {
+            if (submitting) return@setOnClickListener
+            val selected = selectedDate.atTime(selectedTime).atZone(ZoneId.systemDefault()).toInstant()
+            val expires = parseInstant(reservation.expiresAt)
+            val policyResult = expires?.let { PickupSchedulingPolicy.validate(selected, it) }
+                ?: if (selected.isAfter(Instant.now())) PickupSchedulingPolicy.Result.VALID else PickupSchedulingPolicy.Result.PAST
+            if (policyResult == PickupSchedulingPolicy.Result.PAST) {
+                error.text = "Choose a pickup time in the future."
+                return@setOnClickListener
+            }
+            if (policyResult == PickupSchedulingPolicy.Result.AFTER_RESERVATION_EXPIRY) {
+                val expiry = expires!!
+                if (currentUser.id != reservation.buyerId) {
+                    error.text = "This time is after the reservation expires. Ask the buyer to request a seller-approved extension."
+                    return@setOnClickListener
+                }
+                val hours = PickupSchedulingPolicy.extensionHours(selected, expiry)
+                AlertDialog.Builder(activity).setTitle("Request reservation extension?")
+                    .setMessage("This pickup is after the current reservation expiry. The seller must approve an extension of at least $hours hours before this time can be proposed.")
+                    .setNegativeButton("Choose another time", null)
+                    .setPositiveButton("Request approval") { _, _ ->
+                        val token = accessToken ?: return@setPositiveButton
+                        scope.launch {
+                            runCatching { repository.requestExtension(token, conversation.id, reservation.id, hours, java.util.UUID.randomUUID().toString()) }
+                                .onSuccess {
+                                    refreshPickupState(token, conversation)
+                                    renderConversation()
+                                    Toast.makeText(activity, "Extension request sent. Propose this time after the seller approves it.", Toast.LENGTH_LONG).show()
+                                    dialog.dismiss()
+                                }
+                                .onFailure { error.text = it.localizedMessage ?: "Could not request the reservation extension." }
+                        }
+                    }.show()
+                return@setOnClickListener
+            }
+            val token = accessToken ?: run { error.text = "Sign in again to schedule a pickup."; return@setOnClickListener }
+            val activeIdentity = identity ?: run { error.text = "Chat encryption is still setting up."; return@setOnClickListener }
+            val safety = activeSafetyNumber
+            if (safety.isNullOrBlank() || peerKeyChanged || peerKeyCheckUnavailable || conversation.messagingBlocked) {
+                error.text = "Verify chat security before scheduling encrypted pickup instructions."
+                return@setOnClickListener
+            }
+            submitting = true
+            submit.isEnabled = false
+            submit.text = "Sending…"
+            scope.launch {
+                try {
+                    val envelope = repository.prepareText(token, currentUser.id, activeIdentity, conversation,
+                        instructions.text.toString().trim(), safety)
+                    repository.proposePickup(token, conversation.id, reservation.id,
+                        java.util.UUID.randomUUID().toString(), selected.toString(), envelope, rescheduleOfId)
+                    marketplaceEvents = repository.getMarketplaceEvents(token, conversation.id)
+                    refreshPickupState(token, conversation)
+                    renderConversation()
+                    dialog.dismiss()
+                    Toast.makeText(activity, "Pickup proposal sent.", Toast.LENGTH_SHORT).show()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    error.text = failure.localizedMessage ?: "Could not propose this pickup. Check the reservation and try again."
+                    submitting = false
+                    submit.isEnabled = true
+                    submit.text = "Propose pickup"
+                }
+            }
+        }
+        val scroll = ScrollView(activity).apply { addView(content) }
+        dialog.setContentView(scroll)
+        dialog.setOnDismissListener { if (activePickupDialog === dialog) activePickupDialog = null }
+        dialog.show()
+        activePickupDialog = dialog
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout(-1, (activity.resources.displayMetrics.heightPixels * 0.82f).toInt())
+            setGravity(Gravity.BOTTOM)
+        }
+    }
+
+    private fun showPickupLocationOptions(reservation: ProductReservation) {
+        val choices = arrayOf("Share saved listing pickup point", "Choose a spot on the map", "Choose an alternative meeting point")
+        AlertDialog.Builder(activity).setTitle("Share a pickup location")
+            .setItems(choices) { _, which ->
+                val token = accessToken ?: return@setItems
+                if (which == 0) {
+                    val listingId = reservation.listingId
+                    if (listingId == null) {
+                        Toast.makeText(activity, "The saved listing pickup point is unavailable.", Toast.LENGTH_LONG).show()
+                        return@setItems
+                    }
+                    scope.launch {
+                        try {
+                            val saved = repository.getPrivatePickupPoint(token, listingId)
+                            beginSharePickupLocation(reservation, PickupPoint(saved.latitude, saved.longitude),
+                                saved.pickupArea.ifBlank { "Listing pickup point" }, "SAVED")
+                        } catch (failure: Exception) {
+                            Toast.makeText(activity, failure.localizedMessage ?: "Could not load the seller's private pickup point.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } else {
+                    scope.launch {
+                        val start = reservation.listingId?.let { listingCache[it] }
+                        openPickupMapPicker(reservation, start?.let { PickupPoint(it.latitude, it.longitude) },
+                            if (which == 1) "MAP" else "ALTERNATIVE")
+                    }
+                }
+            }.show()
+    }
+
+    private fun openPickupMapPicker(reservation: ProductReservation, initial: PickupPoint?, source: String) {
+        val mapDialog = Dialog(activity)
+        val picker = PickupLocationPicker(
+            activity, initial,
+            onSelected = { point ->
+                mapDialog.dismiss()
+                beginSharePickupLocation(reservation, point, "Meeting point", source)
+            },
+            onCancel = { mapDialog.dismiss() }
+        )
+        activePickupPicker = picker
+        mapDialog.setContentView(picker.createView())
+        mapDialog.setOnDismissListener {
+            picker.onPause(); picker.onStop(); picker.onDestroy()
+            if (activePickupPicker === picker) activePickupPicker = null
+        }
+        mapDialog.show()
+        mapDialog.window?.apply { setBackgroundDrawableResource(android.R.color.transparent); setLayout(-1, -1) }
+        picker.onStart(); picker.onResume()
+    }
+
+    private fun beginSharePickupLocation(reservation: ProductReservation, point: PickupPoint, defaultTitle: String, source: String) {
+        val form = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(6), dp(16), 0) }
+        val title = EditText(activity).apply { hint = "Location title"; setText(defaultTitle); setSingleLine(true) }
+        val address = EditText(activity).apply { hint = "Optional address or landmark"; setSingleLine(true) }
+        val instructions = EditText(activity).apply { hint = "Optional pickup instructions (encrypted)"; minLines = 2; maxLines = 3 }
+        form.addView(title); form.addView(address); form.addView(instructions)
+        AlertDialog.Builder(activity).setTitle("Location details")
+            .setMessage("Coordinates and details stay private in this conversation.")
+            .setView(form)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Review sharing") { _, _ ->
+                val details = PrivatePickupPointContent(
+                    latitude = point.latitude, longitude = point.longitude,
+                    title = title.text.toString().trim().ifBlank { defaultTitle },
+                    address = address.text.toString().trim(),
+                    instructions = instructions.text.toString().trim()
+                )
+                AlertDialog.Builder(activity).setTitle("Share this location privately?")
+                    .setMessage("The selected coordinates, address, title, and instructions will be encrypted end to end and shared with the buyer in this chat. They may save or copy it; revocation cannot erase copies already seen.")
+                    .setNegativeButton("Go back", null)
+                    .setPositiveButton("Confirm and share") { _, _ -> submitPickupLocation(reservation, details, source) }
+                    .show()
+            }.show()
+    }
+
+    private fun submitPickupLocation(reservation: ProductReservation, details: PrivatePickupPointContent, source: String) {
+        val conversation = currentConversation ?: return
+        val token = accessToken ?: return
+        val activeIdentity = identity ?: return
+        val safety = activeSafetyNumber
+        if (!PickupLocationPolicy.hasValidCoordinates(details.latitude, details.longitude)) {
+            Toast.makeText(activity, "Choose a valid map location before sharing.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (reservation.sellerId != currentUser.id || safety.isNullOrBlank() || peerKeyChanged || peerKeyCheckUnavailable || conversation.messagingBlocked) {
+            Toast.makeText(activity, "Verify chat security before sharing this location.", Toast.LENGTH_LONG).show()
+            return
+        }
+        scope.launch {
+            try {
+                val prepared = repository.prepareText(token, currentUser.id, activeIdentity, conversation,
+                    Json.encodeToString(details), safety)
+                repository.sharePickupLocation(token, conversation.id, reservation.id, source,
+                    java.util.UUID.randomUUID().toString(), prepared)
+                refreshPickupState(token, conversation)
+                renderConversation()
+                Toast.makeText(activity, "Pickup location shared privately.", Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (failure: Exception) {
+                Toast.makeText(activity, failure.localizedMessage ?: "Could not share this pickup location.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun openPickupMap(details: PrivatePickupPointContent) {
+        val dialog = Dialog(activity)
+        val viewer = PickupLocationViewer(activity, PickupPoint(details.latitude, details.longitude),
+            details.title.ifBlank { "Pickup point" }, details.address) { dialog.dismiss() }
+        activePickupViewer = viewer
+        dialog.setContentView(viewer.createView())
+        dialog.setOnDismissListener {
+            viewer.onPause(); viewer.onStop(); viewer.onDestroy()
+            if (activePickupViewer === viewer) activePickupViewer = null
+        }
+        dialog.show()
+        dialog.window?.apply { setBackgroundDrawableResource(android.R.color.transparent); setLayout(-1, -1) }
+        viewer.onStart(); viewer.onResume()
+    }
+
+    private fun startExternalDirections(details: PrivatePickupPointContent) {
+        if (!PickupLocationPolicy.hasValidCoordinates(details.latitude, details.longitude)) {
+            Toast.makeText(activity, "This shared location has invalid coordinates.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val coords = PickupLocationPolicy.coordinateText(details.latitude, details.longitude)
+        val google = Intent(Intent.ACTION_VIEW, Uri.parse(PickupLocationPolicy.googleNavigationUri(details.latitude, details.longitude)))
+            .setPackage("com.google.android.apps.maps")
+        val generic = Intent(Intent.ACTION_VIEW, Uri.parse(PickupLocationPolicy.genericMapUri(details.latitude, details.longitude)))
+        try {
+            when {
+                google.resolveActivity(activity.packageManager) != null -> activity.startActivity(Intent.createChooser(google, "Get directions with"))
+                generic.resolveActivity(activity.packageManager) != null -> activity.startActivity(Intent.createChooser(generic, "Get directions with"))
+                else -> {
+                    val clipboard = activity.getSystemService(Activity.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Pickup coordinates", coords))
+                    Toast.makeText(activity, "No navigation app is installed. Coordinates copied.", Toast.LENGTH_LONG).show()
+                }
+            }
+        } catch (_: Exception) {
+            val clipboard = activity.getSystemService(Activity.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Pickup coordinates", coords))
+            Toast.makeText(activity, "No navigation app is available. Coordinates copied.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
+        activePickupPicker?.onRequestPermissionsResult(requestCode, grantResults)
+    }
+
+    private fun parseInstant(value: String): Instant? = runCatching { OffsetDateTime.parse(value).toInstant() }
+        .getOrElse { runCatching { Instant.parse(value) }.getOrNull() }
+
+    private fun marketplaceActionButton(title: String, key: String, enabled: Boolean, action: () -> Unit) =
+        Button(activity).apply {
+            text = if (marketplaceActionsInFlight.contains(key)) "Working…" else title
+            isAllCaps = false
+            isEnabled = enabled
+            textSize = 12f
+            setTextColor(if (title == "Accept") Color.WHITE else GREEN)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(if (title == "Accept") GREEN else PALE_GREEN)
+            setOnClickListener { action() }
+        }
+
+    private fun runMarketplaceAction(key: String, action: suspend (String, String) -> Any) {
+        if (!isNetworkConnected()) {
+            Toast.makeText(activity, "Connect to the internet to update this offer or reservation.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val conversation = currentConversation ?: return
+        val token = accessToken ?: return
+        if (!marketplaceActionsInFlight.add(key)) return
+        renderMessageBubbles()
+        scope.launch {
+            try {
+                action(token, conversation.id)
+                marketplaceEvents = repository.getMarketplaceEvents(token, conversation.id)
+                refreshPickupState(token, conversation)
+                val updated = repository.getConversation(token, conversation.id)
+                if (currentConversation?.id == conversation.id) {
+                    currentConversation = updated
+                    updateConversationInInbox(updated)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                runCatching { marketplaceEvents = repository.getMarketplaceEvents(token, conversation.id) }
+                runCatching {
+                    val updated = repository.getConversation(token, conversation.id)
+                    if (currentConversation?.id == conversation.id) currentConversation = updated
+                }
+                Toast.makeText(activity, error.localizedMessage ?: "Could not update this offer.", Toast.LENGTH_LONG).show()
+            } finally {
+                marketplaceActionsInFlight.remove(key)
+                if (currentConversation?.id == conversation.id) renderConversation()
+            }
+        }
+    }
+
+    private fun stableActionKey(entityId: String, action: String): String = java.util.UUID.nameUUIDFromBytes(
+        "${currentUser.id}:$entityId:$action".toByteArray(Charsets.UTF_8)
+    ).toString()
+
+    private fun formatEventDate(value: String?): String {
+        if (value.isNullOrBlank()) return ""
+        val time = messageTime(value) ?: return value
+        return time.format(DateTimeFormatter.ofPattern("d MMM, h:mm a"))
+    }
+
+    private fun isTimestampFuture(value: String): Boolean = runCatching {
+        OffsetDateTime.parse(value).toInstant().isAfter(java.time.Instant.now())
+    }.getOrDefault(false)
+
+    private fun renderMessageBubbles() {
+        val column = messagesColumn ?: return
+        val scroll = messagesScroll
+        val wasAtLatest = forceScrollToLatest || scroll == null || scroll.childCount == 0 ||
+            scroll.getChildAt(0).height - scroll.height - scroll.scrollY < dp(80)
+        column.removeAllViews()
+        val pending = currentConversation?.let { pendingMessages[it.id].orEmpty() }.orEmpty()
+        if (displayedMessages.size >= MESSAGE_PAGE_SIZE) {
+            column.addView(actionChip("Load earlier messages") { loadEarlierMessages() }, LinearLayout.LayoutParams(-1, dp(42)))
+        }
+        if (displayedMessages.isEmpty() && pending.isEmpty() && marketplaceEvents.isEmpty() && pickupAppointments.isEmpty() && pickupLocations.isEmpty()) {
+            column.addView(label("Your conversation starts here.\nMessages are end-to-end encrypted.", 13f, MUTED).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(24), dp(32), dp(24), dp(32))
+            }, LinearLayout.LayoutParams(-1, -2))
+            return
+        }
+        val rows = displayedMessages.map { item ->
+            val own = item.message.senderId == currentUser.id
+            val text = item.text
+            BubbleMessage(
+                id = item.message.id,
+                own = own,
+                text = when {
+                    item.untrustedIdentity -> "Message hidden until chat security is verified."
+                    item.verificationFailed -> "Message signature could not be verified."
+                    text == null -> "This message cannot be decrypted on this device."
+                    else -> text
+                },
+                createdAt = item.message.createdAt,
+                verificationFailed = item.verificationFailed,
+                untrustedIdentity = item.untrustedIdentity,
+                status = if (own) messageReceiptStatus(item.message) else null,
+                attachmentIds = item.attachmentIds
+            )
+        } + pending.map { item ->
+            val uploadLabel = if (item.images.isNotEmpty() && item.delivery == DeliveryState.SENDING) {
+                "Uploading ${item.uploadingImageNumber.coerceAtLeast(1)} of ${item.images.size}"
+            } else null
+            item.images.forEach { image -> putImageInCache(image.id, image.bitmap) }
+            BubbleMessage(item.id, true, item.text, item.createdAt, delivery = item.delivery,
+                attachmentIds = item.images.map { it.id }, pendingUpload = uploadLabel)
+        } + marketplaceEvents.mapNotNull { event ->
+            val offer = event.offer
+            val reservation = event.reservation
+            when {
+                offer != null -> BubbleMessage(event.id, offer.creatorId == currentUser.id, "", event.createdAt,
+                    marketplaceEvent = event)
+                reservation != null -> BubbleMessage(event.id, reservation.buyerId == currentUser.id, "", event.createdAt,
+                    marketplaceEvent = event)
+                else -> null
+            }
+        } + pickupAppointments.map { item ->
+            BubbleMessage(item.id, item.creatorId == currentUser.id, "", item.createdAt, pickupAppointment = item)
+        } + pickupLocations.map { item ->
+            BubbleMessage(item.id, item.sellerId == currentUser.id, "", item.createdAt, pickupLocation = item)
+        }
+        var previousDay: java.time.LocalDate? = null
+        rows.sortedWith(compareBy<BubbleMessage> { messageTime(it.createdAt) ?: LocalDateTime.MIN }.thenBy { it.id })
+            .forEach { item ->
+            val timestamp = messageTime(item.createdAt)
+            if (timestamp != null && timestamp.toLocalDate() != previousDay) {
+                previousDay = timestamp.toLocalDate()
+                val dayText = when (previousDay) {
+                    java.time.LocalDate.now() -> "Today"
+                    java.time.LocalDate.now().minusDays(1) -> "Yesterday"
+                    else -> timestamp.format(DateTimeFormatter.ofPattern("d MMM yyyy"))
+                }
+                val day = label(dayText, 12f, MUTED, true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(16), dp(6), dp(16), dp(6))
+                    background = rounded(Color.rgb(235, 237, 239), dp(16))
+                }
+                val holder = LinearLayout(activity).apply { gravity = Gravity.CENTER; addView(day) }
+                column.addView(holder, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(18) })
+            }
+            item.marketplaceEvent?.let { event ->
+                column.addView(renderMarketplaceEvent(event), LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = dp(14)
+                })
+                return@forEach
+            }
+            item.pickupAppointment?.let { appointment ->
+                column.addView(renderPickupAppointment(appointment), LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = dp(14)
+                })
+                return@forEach
+            }
+            item.pickupLocation?.let { location ->
+                column.addView(renderPickupLocation(location), LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = dp(14)
+                })
+                return@forEach
+            }
+            val messageText = when {
+                item.untrustedIdentity -> item.text
+                item.verificationFailed -> item.text
                 else -> item.text
             }
-            val bubble = TextView(activity).apply {
-                this.text = text
-                textSize = 15f
-                setTextColor(if (isOwnMessage) Color.WHITE else Color.rgb(38, 48, 41))
-                setPadding(dp(13), dp(10), dp(13), dp(10))
-                background = rounded(
-                    if (isOwnMessage) GREEN else Color.WHITE,
-                    dp(16)
-                )
-                maxWidth = (activity.resources.displayMetrics.widthPixels * 0.76f).toInt()
+            val bubble = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(8))
+                background = outlined(if (item.own) PALE_GREEN else Color.WHITE, dp(22), if (item.own) PALE_GREEN else BORDER)
+                elevation = dp(1).toFloat()
+            }
+            val maxBubbleWidth = (activity.resources.displayMetrics.widthPixels * 0.70f).toInt()
+            if (messageText.isNotBlank() || item.attachmentIds.isEmpty()) {
+                bubble.addView(label(messageText, 16f, INK).apply {
+                    maxWidth = maxBubbleWidth
+                    setTextIsSelectable(true)
+                    if (!item.verificationFailed && !item.untrustedIdentity && item.delivery == null) {
+                        autoLinkMask = android.text.util.Linkify.WEB_URLS
+                        linksClickable = true
+                        setLinkTextColor(GREEN)
+                    }
+                })
+            }
+            item.attachmentIds.forEachIndexed { index, attachmentId ->
+                val image = imageBitmapCache[attachmentId]
+                val imageView: View = if (image != null) ImageView(activity).apply {
+                    setImageBitmap(image)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    background = rounded(Color.WHITE, dp(14))
+                    clipToOutline = true
+                    contentDescription = "Open attached photo"
+                    setOnClickListener { openImageViewer(item.attachmentIds, index) }
+                } else label("Tap to load image", 12f, MUTED).apply {
+                    gravity = Gravity.CENTER
+                    background = rounded(Color.rgb(239, 243, 239), dp(14))
+                    contentDescription = "Load attached photo"
+                    setOnClickListener { loadAttachmentImage(attachmentId) }
+                }
+                bubble.addView(imageView, LinearLayout.LayoutParams(dp(240), dp(176)).apply { topMargin = dp(5) })
+            }
+            item.pendingUpload?.let { progressText ->
+                val uploadPercent = pending.firstOrNull { it.id == item.id }?.uploadProgressPercent
+                val progress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 100
+                    isIndeterminate = uploadPercent == null
+                    if (uploadPercent != null) progress = uploadPercent
+                    progressTintList = android.content.res.ColorStateList.valueOf(GREEN)
+                }
+                bubble.addView(progress, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(6) })
+                val progressLabel = listOfNotNull(progressText, uploadPercent?.let { "$it%" }, "Cancel").joinToString("  ·  ")
+                bubble.addView(label(progressLabel, 11f, MUTED).apply {
+                    contentDescription = "Cancel image upload"
+                    setOnClickListener { cancelPendingSend(item.id) }
+                })
+            }
+            val timestampText = timestamp?.format(DateTimeFormatter.ofPattern("h:mm a"))
+            if (timestampText != null || item.delivery != null || item.status != null) {
+                val statusText = when (item.delivery ?: item.status) {
+                    DeliveryState.SENDING -> "◷ Sending"
+                    DeliveryState.SENT -> "✓ Sent"
+                    DeliveryState.DELIVERED -> "✓✓ Delivered"
+                    DeliveryState.READ -> "✓✓ Read"
+                    DeliveryState.FAILED -> "! Not sent"
+                    null -> null
+                }
+                bubble.addView(label(
+                    listOfNotNull(timestampText, statusText).joinToString(" · "), 10f,
+                    when (item.delivery ?: item.status) {
+                        DeliveryState.FAILED -> Color.rgb(186, 52, 52)
+                        DeliveryState.READ -> GREEN
+                        else -> MUTED
+                    }
+                ).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
             }
             val row = LinearLayout(activity).apply {
-                gravity = if (isOwnMessage) Gravity.END else Gravity.START
+                orientation = LinearLayout.VERTICAL
+                gravity = if (item.own) Gravity.END else Gravity.START
+                if (!item.own) addView(avatar(currentConversation?.peerDisplayName.orEmpty(), 28), LinearLayout.LayoutParams(dp(28), dp(28)).apply { bottomMargin = dp(4) })
+                tag = item.attachmentIds
                 addView(bubble, LinearLayout.LayoutParams(-2, -2))
+                if (item.delivery == DeliveryState.FAILED) {
+                    addView(actionChip("Retry") { retryMessage(item.id) }, LinearLayout.LayoutParams(-2, dp(38)).apply { topMargin = dp(4) })
+                    addView(actionChip("Remove") { pending.firstOrNull { it.id == item.id }?.let(::removePendingMessage) },
+                        LinearLayout.LayoutParams(-2, dp(38)))
+                }
             }
-            column.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            column.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
         }
-        messagesScroll?.post { messagesScroll?.fullScroll(View.FOCUS_DOWN) }
+        if (wasAtLatest) scroll?.post { scroll.fullScroll(View.FOCUS_DOWN); scheduleVisibleAttachmentLoads() }
+        else scheduleVisibleAttachmentLoads()
+        forceScrollToLatest = false
+    }
+
+    private fun messageTime(value: String): LocalDateTime? = runCatching {
+        OffsetDateTime.parse(value).atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime()
+    }.getOrElse {
+        runCatching { LocalDateTime.parse(value).atOffset(java.time.ZoneOffset.UTC).atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime() }.getOrNull()
+    }
+
+    private fun messageReceiptStatus(message: ChatMessage): DeliveryState {
+        val conversation = currentConversation
+        if (message.readAt != null || (conversation != null && cursorIncludes(
+                message.id, message.createdAt, conversation.peerReadMessageId, conversation.peerReadMessageCreatedAt
+            ))) return DeliveryState.READ
+        if (message.deliveredAt != null || (conversation != null && cursorIncludes(
+                message.id, message.createdAt, conversation.peerDeliveredMessageId, conversation.peerDeliveredMessageCreatedAt
+            ))) return DeliveryState.DELIVERED
+        return DeliveryState.SENT
+    }
+
+    private fun cursorIncludes(messageId: String, messageCreatedAt: String, cursorId: String?, cursorCreatedAt: String?): Boolean {
+        if (cursorId == null) return false
+        val messageTime = messageTime(messageCreatedAt) ?: return messageId == cursorId
+        val cursorTime = cursorCreatedAt?.let(::messageTime) ?: return messageId == cursorId
+        return messageTime < cursorTime || (messageTime == cursorTime && messageId <= cursorId)
+    }
+
+    private fun scheduleVisibleAttachmentLoads() {
+        val scroll = messagesScroll ?: return
+        val column = messagesColumn ?: return
+        if (currentConversation == null) return
+        scroll.post {
+            val top = scroll.scrollY - dp(280)
+            val bottom = scroll.scrollY + scroll.height + dp(280)
+            for (index in 0 until column.childCount) {
+                val row = column.getChildAt(index)
+                if (row.bottom < top || row.top > bottom) continue
+                (row.tag as? List<*>)?.filterIsInstance<String>()?.forEach(::loadAttachmentImage)
+            }
+        }
+    }
+
+    private fun loadAttachmentImage(attachmentId: String) {
+        val token = accessToken ?: return
+        if (imageBitmapCache.containsKey(attachmentId) || !loadingImageIds.add(attachmentId)) return
+        val conversation = currentConversation ?: return
+        scope.launch {
+            try {
+                val attachment = repository.getAttachment(token, conversation.id, attachmentId)
+                val bytes = repository.decryptAttachment(token, currentUser.id, conversation, attachment)
+                val bitmap = withContext(Dispatchers.IO) {
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                    var sample = 1
+                    while (options.outWidth / sample > 1200 || options.outHeight / sample > 1200) sample *= 2
+                    options.inJustDecodeBounds = false
+                    options.inSampleSize = sample
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                }
+                bytes.fill(0)
+                if (bitmap != null && currentConversation?.id == conversation.id) {
+                    putImageInCache(attachmentId, bitmap)
+                    onViewerImageLoaded?.invoke(attachmentId, bitmap)
+                    renderMessageBubbles()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (currentConversation?.id == conversation.id) {
+                    Toast.makeText(activity, error.localizedMessage ?: "Could not load this image.", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                loadingImageIds.remove(attachmentId)
+            }
+        }
+    }
+
+    private fun putImageInCache(id: String, bitmap: Bitmap) {
+        while (imageBitmapCache.size >= MAX_CACHED_CHAT_IMAGES && !imageBitmapCache.containsKey(id)) {
+            val eldest = imageBitmapCache.entries.firstOrNull() ?: break
+            imageBitmapCache.remove(eldest.key)
+            val usedByPending = pendingMessages.values.flatten().any { pending -> pending.images.any { it.id == eldest.key } }
+            if (!usedByPending && !eldest.value.isRecycled) eldest.value.recycle()
+        }
+        imageBitmapCache[id] = bitmap
+    }
+
+    private fun openImageViewer(attachmentIds: List<String>, initialIndex: Int) {
+        if (attachmentIds.isEmpty()) return
+        val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val frame = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }
+        val image = ImageView(activity).apply { scaleType = ImageView.ScaleType.MATRIX }
+        val hint = TextView(activity).apply {
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            gravity = Gravity.CENTER
+        }
+        frame.addView(image, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(hint, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(label("×", 30f, Color.WHITE).apply {
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.argb(110, 0, 0, 0))
+            contentDescription = "Close photo"
+            setOnClickListener { dialog.dismiss() }
+        }, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END).apply { topMargin = dp(24); marginEnd = dp(12) })
+        dialog.setContentView(frame)
+        dialog.window?.setLayout(-1, -1)
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        dialog.show()
+        dialog.window?.setLayout(-1, -1)
+        var index = initialIndex.coerceIn(attachmentIds.indices)
+        var scale = 1f
+        var translateX = 0f
+        var translateY = 0f
+        var downX = 0f
+        var downY = 0f
+        var lastX = 0f
+        var lastY = 0f
+        var scaling = false
+        var applyViewerMatrix: (() -> Unit)? = null
+        val detector = ScaleGestureDetector(activity, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean { scaling = true; return true }
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                scale = (scale * detector.scaleFactor).coerceIn(1f, 5f)
+                applyViewerMatrix?.invoke()
+                return true
+            }
+            override fun onScaleEnd(detector: ScaleGestureDetector) { scaling = false }
+        })
+        fun showIndex() {
+            scale = 1f; translateX = 0f; translateY = 0f
+            val id = attachmentIds[index]
+            val bitmap = imageBitmapCache[id]
+            if (bitmap == null) {
+                hint.visibility = View.VISIBLE
+                hint.text = "Loading image…"
+                image.setImageDrawable(null)
+                loadAttachmentImage(id)
+            } else {
+                hint.visibility = View.GONE
+                image.setImageBitmap(bitmap)
+                image.post { applyViewerMatrix?.invoke() }
+            }
+        }
+        fun setIndex(next: Int) {
+            index = next.coerceIn(0, attachmentIds.lastIndex)
+            showIndex()
+        }
+        applyViewerMatrix = {
+            val drawable = image.drawable
+            if (drawable != null) {
+                val viewWidth = image.width.toFloat()
+                val viewHeight = image.height.toFloat()
+                if (viewWidth > 0 && viewHeight > 0) {
+                    val base = minOf(viewWidth / drawable.intrinsicWidth.coerceAtLeast(1), viewHeight / drawable.intrinsicHeight.coerceAtLeast(1))
+                    val matrix = Matrix().apply {
+                        setScale(base * scale, base * scale)
+                        postTranslate((viewWidth - drawable.intrinsicWidth * base * scale) / 2f + translateX,
+                            (viewHeight - drawable.intrinsicHeight * base * scale) / 2f + translateY)
+                    }
+                    image.imageMatrix = matrix
+                }
+            }
+        }
+        onViewerImageLoaded = { id, bitmap ->
+            if (attachmentIds[index] == id) {
+                hint.visibility = View.GONE
+                image.setImageBitmap(bitmap)
+                image.post { applyViewerMatrix?.invoke() }
+            }
+        }
+        image.setOnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = event.x; downY = event.y; lastX = event.x; lastY = event.y; true }
+                MotionEvent.ACTION_MOVE -> {
+                    if (scale > 1f && event.pointerCount == 1 && !scaling) {
+                        translateX += event.x - lastX
+                        translateY += event.y - lastY
+                        applyViewerMatrix()
+                    }
+                    lastX = event.x; lastY = event.y; true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val deltaX = event.x - downX
+                    if (scale <= 1.05f && kotlin.math.abs(deltaX) > dp(72) && kotlin.math.abs(event.y - downY) < dp(90)) {
+                        setIndex(index + if (deltaX < 0) 1 else -1)
+                    }
+                    true
+                }
+                else -> true
+            }
+        }
+        showIndex()
+        dialog.setOnDismissListener { onViewerImageLoaded = null }
+    }
+
+    private fun avatar(name: String, size: Int) = label(
+        name.trim().split(Regex("\\s+")).take(2).mapNotNull { it.firstOrNull()?.uppercaseChar() }.joinToString(""),
+        if (size > 30) 16f else 10f, GREEN, true
+    ).apply {
+        gravity = Gravity.CENTER
+        background = rounded(Color.rgb(225, 240, 229), dp(size))
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun avatarWithPresence(name: String, size: Int, online: Boolean): View = FrameLayout(activity).apply {
+        addView(avatar(name, size), FrameLayout.LayoutParams(-1, -1))
+        if (online) {
+            val dot = View(activity).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(GREEN)
+                    setStroke(dp(2), Color.WHITE)
+                }
+                contentDescription = "$name is online"
+            }
+            addView(dot, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.END or Gravity.BOTTOM))
+        }
+        contentDescription = if (online) "$name, online" else name
+    }
+
+    private fun formatLastSeen(value: String?): String {
+        val seen = value?.let(::messageTime) ?: return ""
+        val day = seen.toLocalDate()
+        val time = seen.format(DateTimeFormatter.ofPattern("h:mm a"))
+        return when {
+            day == java.time.LocalDate.now() -> "Last seen today at $time"
+            day == java.time.LocalDate.now().minusDays(1) -> "Last seen yesterday at $time"
+            else -> "Last seen ${seen.format(DateTimeFormatter.ofPattern("d MMM"))}"
+        }
+    }
+
+    private fun actionChip(title: String, action: () -> Unit) = Button(activity).apply {
+        text = title
+        textSize = 12f
+        isAllCaps = false
+        minWidth = 0
+        minimumWidth = 0
+        setPadding(dp(12), 0, dp(12), 0)
+        setTextColor(GREEN)
+        background = outlined(Color.WHITE, dp(24), BORDER)
+        stateListAnimator = null
+        setOnClickListener { action() }
+    }
+
+    private fun showListing(conversation: ChatConversation) {
+        val listing = conversation.listingId?.let { listingCache[it] }
+        val title = conversation.listingTitle ?: listing?.title ?: "Marketplace listing"
+        val currency = conversation.listingCurrencyCode ?: listing?.currencyCode ?: "INR"
+        val exponent = conversation.listingCurrencyExponent ?: listing?.currencyExponent ?: 2
+        val minorPrice = conversation.listingPriceMinorUnits ?: listing?.priceMinorUnits ?: 0L
+        val unit = conversation.listingQuantityUnit ?: listing?.quantityUnit ?: "piece"
+        val quantity = conversation.listingAvailableQuantity ?: listing?.availableQuantity ?: "0"
+        val status = conversation.listingStatus ?: listing?.status ?: "unavailable"
+        val availability = when (status.lowercase()) {
+            "reserved" -> "Reserved"
+            "sold" -> "Sold"
+            "unavailable" -> "Currently unavailable"
+            else -> "${MarketplaceMoney.formatQuantity(quantity, unit)} available"
+        }
+        val details = listing?.description?.takeIf { it.isNotBlank() } ?: "Listing details are currently unavailable."
+        val dialog = AlertDialog.Builder(activity).setTitle(title)
+            .setMessage("${MarketplaceMoney.formatMinor(minorPrice, currency, exponent)} / $unit  ·  $availability\n\n$details")
+            .setNegativeButton("Close", null)
+        if (listing != null) dialog.setPositiveButton("View on map") { _, _ -> openMap(listing.latitude, listing.longitude) }
+        dialog.show()
+    }
+
+    /** Loads authoritative stock and offer state before opening a business action sheet. */
+    private fun showOfferSheet(previousOffer: MarketplaceOffer? = null) {
+        val conversation = currentConversation ?: return
+        if (conversation.messagingBlocked) {
+            Toast.makeText(activity, "Offers are unavailable in this conversation.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!isNetworkConnected()) {
+            Toast.makeText(activity, "Connect to the internet to check current availability.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (activeOfferDialog?.isShowing == true) return
+        val listingId = conversation.listingId ?: return
+        val token = accessToken ?: return
+        val loadingContent = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(22), dp(18), dp(24), dp(18))
+            background = rounded(Color.WHITE, dp(18))
+            addView(ProgressBar(activity), LinearLayout.LayoutParams(dp(24), dp(24)))
+            addView(label("Checking current availability…", 14f, INK), LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = dp(12)
+            })
+        }
+        val loadingDialog = Dialog(activity).apply { setContentView(loadingContent) }
+        activeOfferDialog = loadingDialog
+        loadingDialog.show()
+        loadingDialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout(-2, -2)
+            setGravity(Gravity.CENTER)
+        }
+        scope.launch {
+            try {
+                val listing = repository.getListing(token, listingId)
+                val events = repository.getMarketplaceEvents(token, conversation.id)
+                val freshConversation = repository.getConversation(token, conversation.id)
+                if (currentConversation?.id != conversation.id) return@launch
+                listingCache[listingId] = listing
+                marketplaceEvents = events
+                currentConversation = freshConversation
+                updateConversationInInbox(freshConversation)
+                val available = listing.availableQuantity.toBigDecimalOrNull() ?: BigDecimal.ZERO
+                if (listing.status != "available" || available <= BigDecimal.ZERO) {
+                    renderConversation()
+                    Toast.makeText(activity, "This listing has no available stock right now.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                val pending = events.mapNotNull { it.offer }.firstOrNull { it.status == "PENDING" && isTimestampFuture(it.expiresAt) }
+                if (previousOffer == null && pending != null) {
+                    renderConversation()
+                    Toast.makeText(activity, "There is already a pending offer in this conversation.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                val currentPrevious = previousOffer?.let { wanted -> events.mapNotNull { it.offer }.firstOrNull { it.id == wanted.id } }
+                if (previousOffer != null && (currentPrevious == null || currentPrevious.recipientId != currentUser.id ||
+                        currentPrevious.status != "PENDING" || !isTimestampFuture(currentPrevious.expiresAt))) {
+                    renderConversation()
+                    Toast.makeText(activity, "This offer is no longer available to counter.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                if (!thumbnailCache.containsKey(listingId)) {
+                    loadThumbnail(listingId, listing.photoUrls.firstOrNull() ?: freshConversation.listingThumbnail)
+                }
+                loadingDialog.dismiss()
+                if (activeOfferDialog === loadingDialog) activeOfferDialog = null
+                openOfferDialog(freshConversation, listing, currentPrevious)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Toast.makeText(activity, error.localizedMessage ?: "Could not check listing availability.", Toast.LENGTH_LONG).show()
+            } finally {
+                loadingDialog.dismiss()
+                if (activeOfferDialog === loadingDialog) activeOfferDialog = null
+            }
+        }
+    }
+
+    private fun openOfferDialog(conversation: ChatConversation, listing: ListingItem, previousOffer: MarketplaceOffer?) {
+        val unit = listing.quantityUnit
+        val available = listing.availableQuantity.toBigDecimalOrNull() ?: BigDecimal.ZERO
+        val startingQuantity = previousOffer?.quantity?.toBigDecimalOrNull()?.takeIf { it <= available }
+            ?: BigDecimal.ONE.min(available)
+        val quantityField = EditText(activity).apply {
+            hint = "Quantity"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSingleLine(true)
+            setText(startingQuantity.stripTrailingZeros().toPlainString())
+            textSize = 16f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = outlined(Color.WHITE, dp(12), BORDER)
+            contentDescription = "Offer quantity in $unit"
+        }
+        val startingTotal = previousOffer?.proposedTotalMinor ?: runCatching {
+            MarketplaceMoney.originalTotalMinor(listing.priceMinorUnits, startingQuantity)
+        }.getOrDefault(listing.priceMinorUnits)
+        val totalField = EditText(activity).apply {
+            hint = "Your total offer"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSingleLine(true)
+            setText(BigDecimal.valueOf(startingTotal, listing.currencyExponent).stripTrailingZeros().toPlainString())
+            textSize = 16f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = outlined(Color.WHITE, dp(12), BORDER)
+            contentDescription = "Total offer amount in ${listing.currencyCode}"
+        }
+        val noteField = EditText(activity).apply {
+            hint = "Optional note (sent as an encrypted chat message)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 2
+            maxLines = 4
+            filters = arrayOf(android.text.InputFilter.LengthFilter(MAX_MESSAGE_CHARS))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = outlined(Color.WHITE, dp(12), BORDER)
+            contentDescription = "Optional encrypted message with offer"
+        }
+        val originalText = label("", 13f, MUTED)
+        val comparisonText = label("", 12f, GREEN, true)
+        val errorText = label("", 12f, Color.rgb(180, 48, 48)).apply { visibility = View.GONE }
+        val titleText = label(listing.title, 18f, INK, true).apply { maxLines = 2 }
+        val heading = if (previousOffer == null) "Make an offer" else "Counteroffer"
+        val panel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(14))
+            background = rounded(Color.WHITE, dp(24))
+        }
+        val form = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        form.addView(label(heading, 20f, INK, true), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        if (listing.photoUrls.isNotEmpty()) {
+            val thumbnail = thumbnailCache[listing.id]
+            val photoView: View = if (thumbnail != null) ImageView(activity).apply {
+                setImageBitmap(thumbnail)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = rounded(PALE_GREEN, dp(14))
+                clipToOutline = true
+                contentDescription = "${listing.title} photo"
+            } else label("Listing photo", 12f, MUTED).apply {
+                gravity = Gravity.CENTER
+                background = rounded(PALE_GREEN, dp(14))
+            }
+            form.addView(photoView, LinearLayout.LayoutParams(-1, dp(120)).apply { bottomMargin = dp(10) })
+        }
+        form.addView(titleText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        form.addView(label(
+            "${MarketplaceMoney.formatMinor(listing.priceMinorUnits, listing.currencyCode, listing.currencyExponent)} per $unit  ·  ${MarketplaceMoney.formatQuantity(listing.availableQuantity, unit)} available",
+            13f, GREEN, true
+        ), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        previousOffer?.let {
+            form.addView(label("Previous offer: ${MarketplaceMoney.formatMinor(it.proposedTotalMinor, it.currencyCode, it.currencyExponent)} total",
+                13f, MUTED), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        form.addView(label("Quantity ($unit)", 13f, INK, true), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        form.addView(quantityField, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        form.addView(originalText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(3) })
+        form.addView(comparisonText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        form.addView(label("Offer total (${listing.currencyCode})", 13f, INK, true), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        form.addView(totalField, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        form.addView(noteField, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        form.addView(label("Your note is sent separately using end-to-end encrypted chat.", 11f, MUTED), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        form.addView(errorText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+
+        fun updateTotals() {
+            val quantity = runCatching { MarketplaceMoney.parseQuantity(quantityField.text.toString(), unit) }.getOrNull()
+            if (quantity == null) {
+                originalText.text = "Enter a valid quantity to calculate the listing total."
+                comparisonText.text = ""
+                return
+            }
+            val original = runCatching { MarketplaceMoney.originalTotalMinor(listing.priceMinorUnits, quantity) }.getOrNull()
+            if (original == null) {
+                originalText.text = "This quantity is too large to calculate."
+                comparisonText.text = ""
+                return
+            }
+            originalText.text = "Listing total: ${MarketplaceMoney.formatMinor(original, listing.currencyCode, listing.currencyExponent)}"
+            val proposed = runCatching { MarketplaceMoney.majorToMinor(totalField.text.toString(), listing.currencyExponent) }.getOrNull()
+            comparisonText.text = when {
+                proposed == null -> "Enter an offer amount using ${listing.currencyCode} precision."
+                original == 0L -> ""
+                proposed == original -> "Same as the listing total"
+                else -> {
+                    val diff = BigDecimal.valueOf(original).subtract(BigDecimal.valueOf(proposed))
+                    val percent = diff.multiply(BigDecimal("100")).divide(BigDecimal.valueOf(original), 1, RoundingMode.HALF_UP)
+                    when {
+                        proposed < original -> "${percent.stripTrailingZeros().toPlainString()}% below listing total"
+                        else -> "${percent.abs().stripTrailingZeros().toPlainString()}% above listing total"
+                    }
+                }
+            }
+        }
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateTotals()
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        }
+        quantityField.addTextChangedListener(watcher)
+        totalField.addTextChangedListener(watcher)
+        updateTotals()
+
+        val scroll = ScrollView(activity).apply {
+            isFillViewport = false
+            addView(form, FrameLayout.LayoutParams(-1, -2))
+        }
+        panel.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val footer = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        val cancel = actionChip("Cancel") { activeOfferDialog?.dismiss() }
+        val submit = Button(activity).apply {
+            text = if (previousOffer == null) "Send offer" else "Send counteroffer"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(GREEN)
+            contentDescription = text.toString()
+        }
+        footer.addView(cancel, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
+        footer.addView(submit, LinearLayout.LayoutParams(0, dp(48), 1.4f))
+        panel.addView(footer, LinearLayout.LayoutParams(-1, -2))
+
+        var idempotencyFingerprint: String? = null
+        var idempotencyKey = java.util.UUID.randomUUID().toString()
+        submit.setOnClickListener {
+            if (!isNetworkConnected()) {
+                errorText.text = "Connect to the internet before sending an offer."
+                errorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            val quantity = try {
+                MarketplaceMoney.parseQuantity(quantityField.text.toString(), unit)
+            } catch (error: Exception) {
+                errorText.text = error.localizedMessage ?: "Enter a valid quantity."
+                errorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            if (quantity > available) {
+                errorText.text = "Requested quantity exceeds the available stock."
+                errorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            val proposedMinor = try {
+                MarketplaceMoney.majorToMinor(totalField.text.toString(), listing.currencyExponent)
+            } catch (error: Exception) {
+                errorText.text = error.localizedMessage ?: "Enter a valid offer amount."
+                errorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            if (proposedMinor <= 0L) {
+                errorText.text = "Offer total must be greater than zero."
+                errorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            val note = noteField.text.toString().trim()
+            val safetyNumber = activeSafetyNumber
+            if (note.isNotEmpty() && (safetyNumber.isNullOrBlank() || peerKeyChanged || peerKeyCheckUnavailable || conversation.messagingBlocked)) {
+                errorText.text = "Verify chat security before sending an encrypted note."
+                errorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            val quantityText = quantity.stripTrailingZeros().toPlainString()
+            val fingerprint = "${listing.id}:$quantityText:$proposedMinor:${previousOffer?.id.orEmpty()}"
+            if (fingerprint != idempotencyFingerprint) {
+                idempotencyFingerprint = fingerprint
+                idempotencyKey = java.util.UUID.randomUUID().toString()
+            }
+            errorText.visibility = View.GONE
+            submit.isEnabled = false
+            submit.text = "Sending…"
+            val token = accessToken
+            if (token == null) {
+                submit.isEnabled = true
+                submit.text = if (previousOffer == null) "Send offer" else "Send counteroffer"
+                errorText.text = "Sign in again to send this offer."
+                errorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            scope.launch {
+                try {
+                    val fresh = repository.getListing(token, listing.id)
+                    val freshAvailable = fresh.availableQuantity.toBigDecimalOrNull() ?: BigDecimal.ZERO
+                    if (fresh.status != "available" || quantity > freshAvailable) {
+                        throw IllegalStateException("Available stock changed. Review the quantity and try again.")
+                    }
+                    val request = MarketplaceOfferCreateRequest(idempotencyKey, quantityText, proposedMinor)
+                    if (previousOffer == null) repository.createOffer(token, conversation.id, request)
+                    else repository.counterOffer(token, conversation.id, previousOffer.id, request)
+                    activeOfferDialog?.dismiss()
+                    if (!note.isNullOrBlank()) queueEncryptedMarketplaceNote(conversation, note, safetyNumber!!, idempotencyKey)
+                    runCatching { repository.getMarketplaceEvents(token, conversation.id) }
+                        .onSuccess { if (currentConversation?.id == conversation.id) marketplaceEvents = it }
+                    runCatching { repository.getConversation(token, conversation.id) }
+                        .onSuccess { updated ->
+                            if (currentConversation?.id == conversation.id) {
+                                currentConversation = updated
+                                updateConversationInInbox(updated)
+                            }
+                        }
+                    if (currentConversation?.id == conversation.id) renderConversation()
+                    Toast.makeText(activity, if (previousOffer == null) "Offer sent." else "Counteroffer sent.", Toast.LENGTH_SHORT).show()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    val latestEvents = runCatching { repository.getMarketplaceEvents(token, conversation.id) }.getOrNull()
+                    val latestListing = runCatching { repository.getListing(token, listing.id) }.getOrNull()
+                    val latestConversation = runCatching { repository.getConversation(token, conversation.id) }.getOrNull()
+                    if (currentConversation?.id == conversation.id) {
+                        latestEvents?.let { marketplaceEvents = it }
+                        latestListing?.let { listingCache[listing.id] = it }
+                        latestConversation?.let {
+                            currentConversation = it
+                            updateConversationInInbox(it)
+                        }
+                        renderConversation()
+                    }
+                    val staleState = error is IllegalStateException || (error as? ApiException)?.statusCode == 409
+                    if (staleState && activeOfferDialog?.isShowing == true) {
+                        activeOfferDialog?.dismiss()
+                        Toast.makeText(activity, "Offer or stock changed. Latest listing state loaded; reopen the offer sheet.", Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    if (activeOfferDialog?.isShowing == true) {
+                        submit.isEnabled = true
+                        submit.text = if (previousOffer == null) "Send offer" else "Send counteroffer"
+                        errorText.text = error.localizedMessage ?: "Could not send the offer. Refresh and try again."
+                        errorText.visibility = View.VISIBLE
+                    } else {
+                        Toast.makeText(activity, error.localizedMessage ?: "Could not send the offer.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setContentView(panel)
+        dialog.setOnDismissListener { if (activeOfferDialog === dialog) activeOfferDialog = null }
+        activeOfferDialog = dialog
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout(-1, (activity.resources.displayMetrics.heightPixels * 0.82f).toInt())
+            setGravity(Gravity.BOTTOM)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+    }
+
+    /** Adds optional offer context to the same encrypted, signed outbox used by chat messages. */
+    private fun queueEncryptedMarketplaceNote(conversation: ChatConversation, text: String, safetyNumber: String, idempotencyKey: String) {
+        val messageId = java.util.UUID.nameUUIDFromBytes("marketplace-note:$idempotencyKey".toByteArray(Charsets.UTF_8)).toString()
+        if (displayedMessages.any { it.message.id == messageId } || pendingMessages[conversation.id].orEmpty().any { it.id == messageId }) return
+        val pending = OptimisticChatMessage(
+            id = messageId,
+            conversationId = conversation.id,
+            text = text,
+            createdAt = java.time.Instant.now().toString(),
+            expectedSafetyNumber = safetyNumber
+        )
+        pendingMessages.getOrPut(conversation.id) { mutableListOf() }.add(pending)
+        if (currentConversation?.id == conversation.id) {
+            forceScrollToLatest = true
+            renderMessageBubbles()
+        }
+        scope.launch {
+            persistOutbox()
+            deliverPendingMessage(conversation, pending)
+        }
+    }
+
+    private suspend fun loadThumbnail(listing: ListingItem) {
+        loadThumbnail(listing.id, listing.photoUrls.firstOrNull())
+    }
+
+    private suspend fun loadThumbnail(id: String, source: String?) {
+        if (thumbnailCache.containsKey(id)) return
+        thumbnailCache[id] = decodeThumbnail(source)
+    }
+
+    private suspend fun decodeThumbnail(source: String?): android.graphics.Bitmap? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (source.isNullOrBlank()) return@withContext null
+        runCatching {
+            val bytes = when {
+                source.startsWith("data:image/") && source.contains(";base64,") ->
+                    android.util.Base64.decode(source.substringAfter(','), android.util.Base64.DEFAULT)
+                source.startsWith("https://") -> {
+                    val connection = java.net.URI(source).toURL().openConnection().apply {
+                        connectTimeout = 5_000
+                        readTimeout = 5_000
+                    }
+                    connection.getInputStream().use { stream ->
+                        val output = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val count = stream.read(buffer)
+                            if (count < 0) break
+                            require(output.size() + count <= 5 * 1024 * 1024) { "Listing photo is too large" }
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray()
+                    }
+                }
+                else -> return@runCatching null
+            }
+            val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            var sample = 1
+            while (options.outWidth / sample > 192 && options.outHeight / sample > 192) sample *= 2
+            options.inJustDecodeBounds = false
+            options.inSampleSize = sample
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        }.getOrNull()
+    }
+
+    private fun openMap(latitude: Double, longitude: Double) {
+        runCatching {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude")))
+        }.onFailure {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.google.com/?q=$latitude,$longitude")))
+        }
     }
 
     private fun sendCurrentMessage() {
         val conversation = currentConversation ?: return
+        if (conversation.messagingBlocked) return
         if (peerKeyChanged || peerKeyCheckUnavailable) {
             Toast.makeText(activity, "Verify the new safety number before sending messages.", Toast.LENGTH_LONG).show()
             return
@@ -460,76 +2965,209 @@ class ChatScreen(
         }
         val token = accessToken ?: return
         val text = messageInput?.text?.toString()?.trim().orEmpty()
-        if (text.isBlank()) return
+        if ((text.isBlank() && selectedImages.isEmpty()) || isSending) return
         if (text.length > MAX_MESSAGE_CHARS) {
             Toast.makeText(activity, "Messages can be up to $MAX_MESSAGE_CHARS characters.", Toast.LENGTH_SHORT).show()
             return
         }
-        sendButton?.isEnabled = false
+        val expectedNumber = activeSafetyNumber ?: run {
+            Toast.makeText(activity, "Check chat security before sending.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val pending = OptimisticChatMessage(
+            id = java.util.UUID.randomUUID().toString(),
+            conversationId = conversation.id,
+            text = text,
+            createdAt = java.time.Instant.now().toString(),
+            expectedSafetyNumber = expectedNumber,
+            images = selectedImages.toMutableList()
+        )
+        pendingMessages.getOrPut(conversation.id) { mutableListOf() }.add(pending)
+        draftImages[conversation.id] = mutableListOf()
+        selectedImages.clear()
+        sendTyping(false)
+        lastTypingSentAt = 0L
+        messageInput?.setText("")
+        renderAttachmentPreviews()
+        forceScrollToLatest = true
+        renderMessageBubbles()
         scope.launch {
+            persistOutbox()
+            deliverPendingMessage(conversation, pending)
+        }
+    }
+
+    private fun retryMessage(messageId: String) {
+        val conversation = currentConversation ?: return
+        val pending = pendingMessages[conversation.id]?.firstOrNull { it.id == messageId } ?: return
+        if (pending.delivery != DeliveryState.FAILED || isSending) return
+        pending.delivery = DeliveryState.SENDING
+        pending.nextRetryAtMillis = 0L
+        forceScrollToLatest = true
+        renderMessageBubbles()
+        scope.launch { persistOutbox(); deliverPendingMessage(conversation, pending) }
+    }
+
+    private fun cancelPendingSend(messageId: String) {
+        val conversation = currentConversation ?: return
+        val pending = pendingMessages[conversation.id]?.firstOrNull { it.id == messageId } ?: return
+        pending.sendJob?.cancel()
+        pending.delivery = DeliveryState.FAILED
+        pending.nextRetryAtMillis = System.currentTimeMillis() + 30_000L
+        schedulePersistOutbox()
+        renderMessageBubbles()
+    }
+
+    private fun deliverPendingMessage(conversation: ChatConversation, pending: OptimisticChatMessage) {
+        if (isSending || !isNetworkConnected()) {
+            pending.delivery = DeliveryState.FAILED
+            pending.nextRetryAtMillis = System.currentTimeMillis() + 10_000L
+            schedulePersistOutbox()
+            updateOfflineBanner()
+            if (currentConversation?.id == conversation.id) renderMessageBubbles()
+            return
+        }
+        val activeIdentity = identity ?: run {
+            pending.delivery = DeliveryState.FAILED
+            renderMessageBubbles()
+            return
+        }
+        val token = accessToken ?: run {
+            pending.delivery = DeliveryState.FAILED
+            renderMessageBubbles()
+            return
+        }
+        isSending = true
+        sendButton?.isEnabled = false
+        pending.sendJob = scope.launch {
             try {
-                checkConversationKey(token, conversation)
-                renderConversation()
-                if (peerKeyChanged || peerKeyCheckUnavailable) {
-                    throw com.nearnest.data.remote.ChatCryptoManager.ChatCryptoException(
-                        "Verify the current safety number before sending messages."
-                    )
+                for ((index, image) in pending.images.withIndex()) {
+                    if (image.uploaded) continue
+                    pending.uploadingImageNumber = index + 1
+                    pending.uploadProgressPercent = null
+                    if (image.request == null) {
+                        image.request = repository.prepareAttachment(
+                            token, currentUser.id, activeIdentity, conversation, pending.expectedSafetyNumber,
+                            pending.id, image.id, image.mediaType, image.bytes
+                        )
+                        persistOutbox()
+                    }
+                    if (currentConversation?.id == conversation.id) renderMessageBubbles()
+                    var lastProgressBucket = -1
+                    repository.uploadAttachment(token, conversation.id, image.request!!) { sent, total ->
+                        if (total != null && total > 0L) {
+                            val percent = ((sent * 100L) / total).toInt().coerceIn(0, 100)
+                            val bucket = percent / 5
+                            if (bucket != lastProgressBucket || percent == 100) {
+                                lastProgressBucket = bucket
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (pending.delivery == DeliveryState.SENDING && pending.uploadingImageNumber == index + 1) {
+                                        pending.uploadProgressPercent = percent
+                                        if (currentConversation?.id == conversation.id) renderMessageBubbles()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    image.uploaded = true
+                    pending.uploadProgressPercent = 100
+                    image.request = null
+                    File(outboxDirectory, "request-${image.id}.enc").delete()
+                    persistOutbox()
+                    updateOfflineBanner()
+                    if (currentConversation?.id == conversation.id) renderMessageBubbles()
                 }
-                val sent = repository.sendText(token, currentUser.id, activeIdentity, conversation, text)
-                appendMessages(repository.decryptMessages(token, currentUser.id, conversation, listOf(sent)))
-                messageInput?.setText("")
-                renderConversation()
+                val attachmentIds = pending.images.map { it.id }
+                val prepared = pending.prepared ?: repository.prepareText(
+                    token, currentUser.id, activeIdentity, conversation, pending.text, pending.expectedSafetyNumber,
+                    pending.id, attachmentIds
+                ).also { pending.prepared = it }
+                persistOutbox()
+                val sent = repository.sendPrepared(token, prepared)
+                pendingMessages[conversation.id]?.removeAll { it.id == pending.id }
+                if (pendingMessages[conversation.id].isNullOrEmpty()) pendingMessages.remove(conversation.id)
+                pending.images.forEach { image ->
+                    putImageInCache(image.id, image.bitmap)
+                    image.bytes.fill(0)
+                    File(outboxDirectory, "image-${image.id}.enc").delete()
+                    File(outboxDirectory, "request-${image.id}.enc").delete()
+                }
+                if (currentConversation?.id == conversation.id) {
+                    val decrypted = DecryptedChatMessage(sent, pending.text, attachmentIds = attachmentIds)
+                    appendMessages(listOf(decrypted))
+                    latestPreviews[conversation.id] = decrypted
+                    forceScrollToLatest = true
+                    renderMessageBubbles()
+                }
                 conversations = repository.getConversations(token)
+                updateUnreadCount()
+                refreshLatestPreviews(token)
+                conversations.firstOrNull { it.id == conversation.id }?.let { updated ->
+                    if (currentConversation?.id == conversation.id) currentConversation = updated
+                    updateConversationInInbox(updated)
+                }
+                if (currentConversation?.id == conversation.id) renderConversation()
+                persistOutbox()
             } catch (cancelled: CancellationException) {
+                pending.delivery = DeliveryState.FAILED
+                pending.nextRetryAtMillis = System.currentTimeMillis() + 30_000L
+                if (currentConversation?.id == conversation.id) renderMessageBubbles()
                 throw cancelled
             } catch (error: Exception) {
-                Toast.makeText(activity, error.localizedMessage ?: "Message could not be sent.", Toast.LENGTH_LONG).show()
+                pending.delivery = DeliveryState.FAILED
+                val transient = isTransientFailure(error)
+                val backoff = (1_000L shl pending.deliveryAttempt.coerceIn(0, 6)).coerceAtMost(60_000L)
+                if (transient) pending.deliveryAttempt += 1
+                pending.nextRetryAtMillis = if (transient) System.currentTimeMillis() + backoff else Long.MAX_VALUE
+                updateOfflineBanner()
+                if (currentConversation?.id == conversation.id) renderMessageBubbles()
+                if (isNetworkConnected() && currentConversation?.id == conversation.id) {
+                    Toast.makeText(activity, error.localizedMessage ?: "Message could not be sent. It will retry automatically.", Toast.LENGTH_LONG).show()
+                }
+                persistOutbox()
             } finally {
-                sendButton?.isEnabled = !peerKeyChanged && !peerKeyCheckUnavailable
+                isSending = false
+                pending.sendJob = null
+                sendButton?.isEnabled = !peerKeyChanged && !peerKeyCheckUnavailable && currentConversation?.messagingBlocked == false
+                updateOfflineBanner()
             }
         }
     }
 
-    private fun showNewChatDialog() {
-        val input = EditText(activity).apply {
-            hint = "Username"
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-        }
-        AlertDialog.Builder(activity)
-            .setTitle("New encrypted chat")
-            .setMessage("Enter the other person's HereBuy username.")
-            .setView(input)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Continue", null)
-            .create()
-            .also { dialog ->
-                dialog.setOnShowListener {
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                        val username = input.text.toString().trim().removePrefix("@")
-                        if (username.isBlank()) {
-                            input.error = "Enter a username"
-                            return@setOnClickListener
-                        }
-                        val token = accessToken ?: return@setOnClickListener
-                        dialog.dismiss()
-                        scope.launch {
-                            try {
-                                val peer = repository.findUser(token, username)
-                                val conversation = repository.createConversation(token, peer.id)
-                                conversations = (listOf(conversation) + conversations).distinctBy { it.id }
-                                openConversation(conversation)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (error: Exception) {
-                                Toast.makeText(activity, error.localizedMessage ?: "Could not start that chat.", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    }
-                }
-                dialog.show()
+    private fun isTransientFailure(error: Throwable): Boolean = generateSequence(error) { it.cause }.any { cause ->
+        when (cause) {
+            is IOException -> true
+            is ApiException -> cause.statusCode.let { code ->
+                code == 408 || code == 425 || code == 429 || (code != null && code >= 500)
             }
+            else -> false
+        }
+    }
+
+    private fun loadEarlierMessages() {
+        val conversation = currentConversation ?: return
+        val first = displayedMessages.firstOrNull()?.message?.id ?: return
+        val token = accessToken ?: return
+        if (isRefreshing) return
+        isRefreshing = true
+        scope.launch {
+            try {
+                val previousHeight = messagesScroll?.getChildAt(0)?.height ?: 0
+                val previousScroll = messagesScroll?.scrollY ?: 0
+                val page = repository.getMessages(token, conversation.id, beforeMessageId = first)
+                val decrypted = repository.decryptMessages(token, currentUser.id, conversation, page)
+                if (currentConversation?.id != conversation.id) return@launch
+                displayedMessages = (decrypted + displayedMessages).distinctBy { it.message.id }.toMutableList()
+                renderMessageBubbles()
+                messagesScroll?.post {
+                    val newHeight = messagesScroll?.getChildAt(0)?.height ?: previousHeight
+                    messagesScroll?.scrollTo(0, previousScroll + (newHeight - previousHeight).coerceAtLeast(0))
+                }
+                if (page.isEmpty()) Toast.makeText(activity, "You have reached the start of this chat.", Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (error: Exception) { Toast.makeText(activity, error.localizedMessage ?: "Could not load earlier messages.", Toast.LENGTH_LONG).show()
+            } finally { isRefreshing = false }
+        }
     }
 
     private fun showSafetyNumber(conversation: ChatConversation) {
@@ -556,11 +3194,21 @@ class ChatScreen(
                     .setView(numberView)
                     .setPositiveButton(if (peerKeyChanged) "I verified this number" else "Done") { _, _ ->
                         if (peerKeyChanged) {
-                            safetyPreferences.edit().putString(conversation.peerId, number).apply()
-                            peerKeyChanged = false
-                            displayedMessages.clear()
-                            renderConversation()
-                            refreshMessages(token)
+                            scope.launch {
+                                try {
+                                    repository.trustPeerIdentity(token, currentUser.id, localIdentity, conversation.peerId, number)
+                                    safetyPreferences.edit().putString(safetyPreferenceKey(conversation), number).apply()
+                                    if (currentConversation?.id != conversation.id) return@launch
+                                    peerKeyChanged = false
+                                    peerKeyCheckUnavailable = false
+                                    displayedMessages.clear()
+                                    lastFetchedMessageId = null
+                                    forceScrollToLatest = true
+                                    renderConversation()
+                                    refreshMessages(token)
+                                } catch (cancelled: CancellationException) { throw cancelled
+                                } catch (error: Exception) { Toast.makeText(activity, error.localizedMessage ?: "Could not verify chat security.", Toast.LENGTH_LONG).show() }
+                            }
                         }
                     }
                     .show()
@@ -576,14 +3224,18 @@ class ChatScreen(
         val localIdentity = identity ?: return
         try {
             val number = repository.getSafetyNumber(token, currentUser.id, localIdentity, conversation.peerId)
+            if (currentConversation?.id != conversation.id) return
             activeSafetyNumber = number
-            val previous = safetyPreferences.getString(conversation.peerId, null)
+            val previous = safetyPreferences.getString(safetyPreferenceKey(conversation), null)
             if (previous == null) {
-                safetyPreferences.edit().putString(conversation.peerId, number).apply()
+                repository.trustPeerIdentity(token, currentUser.id, localIdentity, conversation.peerId, number)
+                safetyPreferences.edit().putString(safetyPreferenceKey(conversation), number).apply()
                 peerKeyChanged = false
             } else {
                 peerKeyChanged = previous != number
+                if (!peerKeyChanged) repository.trustPeerIdentity(token, currentUser.id, localIdentity, conversation.peerId, number)
             }
+            if (currentConversation?.id != conversation.id) return
             peerKeyCheckUnavailable = false
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -593,14 +3245,21 @@ class ChatScreen(
         }
     }
 
+    private fun safetyPreferenceKey(conversation: ChatConversation) = "${currentUser.id}:${conversation.peerId}"
+
     private fun renderStatus(message: String) {
         val container = body ?: return
         container.removeAllViews()
-        val status = label(message, 15f, MUTED).apply {
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(30), dp(20), dp(30), dp(20))
         }
-        container.addView(status, FrameLayout.LayoutParams(-1, -1))
+        content.addView(label(message, 15f, MUTED).apply { gravity = Gravity.CENTER })
+        content.addView(actionChip("Try again") {
+            if (currentConversation == null) refreshInbox() else refreshMessages()
+        }, LinearLayout.LayoutParams(-2, dp(44)).apply { topMargin = dp(14) })
+        container.addView(content, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun appendMessages(messages: List<DecryptedChatMessage>) {
@@ -608,6 +3267,124 @@ class ChatScreen(
         messages.forEach { message ->
             if (knownIds.add(message.message.id)) displayedMessages += message
         }
+    }
+
+    private data class BubbleMessage(
+        val id: String,
+        val own: Boolean,
+        val text: String,
+        val createdAt: String,
+        val verificationFailed: Boolean = false,
+        val untrustedIdentity: Boolean = false,
+        val delivery: DeliveryState? = null,
+        val status: DeliveryState? = null,
+        val attachmentIds: List<String> = emptyList(),
+        val pendingUpload: String? = null,
+        val marketplaceEvent: MarketplaceEvent? = null,
+        val pickupAppointment: PickupAppointment? = null,
+        val pickupLocation: SharedPickupLocation? = null
+    )
+
+    private data class OptimisticChatMessage(
+        val id: String,
+        val conversationId: String,
+        val text: String,
+        val createdAt: String,
+        val expectedSafetyNumber: String,
+        var delivery: DeliveryState = DeliveryState.SENDING,
+        var prepared: PreparedChatMessage? = null,
+        val images: MutableList<PendingImage> = mutableListOf(),
+        var deliveryAttempt: Int = 0,
+        var nextRetryAtMillis: Long = 0L,
+        var uploadingImageNumber: Int = 0,
+        var uploadProgressPercent: Int? = null,
+        var sendJob: Job? = null
+    )
+
+    private data class PendingImage(
+        val id: String,
+        val mediaType: String,
+        val bytes: ByteArray,
+        val bitmap: Bitmap,
+        var request: ChatAttachmentRequest? = null,
+        var uploaded: Boolean = false
+    )
+
+    @Serializable
+    private data class StoredChatOutbox(
+        val pending: List<StoredPendingMessage> = emptyList(),
+        val drafts: List<StoredChatDraft> = emptyList()
+    )
+
+    @Serializable
+    private data class StoredPendingMessage(
+        val id: String,
+        val conversationId: String,
+        val text: String,
+        val createdAt: String,
+        val expectedSafetyNumber: String,
+        val deliveryAttempt: Int,
+        val nextRetryAtMillis: Long,
+        val prepared: PreparedChatMessage? = null,
+        val images: List<StoredChatImage> = emptyList()
+    )
+
+    @Serializable
+    private data class StoredChatDraft(val conversationId: String, val text: String, val images: List<StoredChatImage> = emptyList())
+
+    @Serializable
+    private data class StoredChatImage(
+        val id: String,
+        val mediaType: String,
+        val fileName: String,
+        val uploaded: Boolean,
+        val requestFileName: String? = null
+    )
+
+    private enum class DeliveryState { SENDING, SENT, DELIVERED, READ, FAILED }
+
+    @Serializable
+    private data class PrivatePickupPointContent(
+        val latitude: Double,
+        val longitude: Double,
+        val title: String,
+        val address: String = "",
+        val instructions: String = ""
+    )
+
+    private inner class MiniMapPreview : View(activity) {
+        private val roadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 255, 255)
+            strokeWidth = dp(5).toFloat()
+            style = Paint.Style.STROKE
+        }
+        private val minorRoadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(224, 231, 220)
+            strokeWidth = dp(2).toFloat()
+            style = Paint.Style.STROKE
+        }
+        private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = GREEN; style = Paint.Style.FILL }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            canvas.drawColor(Color.rgb(231, 238, 226))
+            for (index in 1..5) {
+                val x = width * index / 6f
+                val y = height * index / 6f
+                canvas.drawLine(x, 0f, x + dp(14), height.toFloat(), minorRoadPaint)
+                canvas.drawLine(0f, y, width.toFloat(), y - dp(8), minorRoadPaint)
+            }
+            canvas.drawLine(width * 0.12f, height * 0.75f, width * 0.86f, height * 0.24f, roadPaint)
+            canvas.drawLine(width * 0.24f, height * 0.1f, width * 0.7f, height * 0.9f, roadPaint)
+            canvas.drawCircle(width / 2f, height / 2f, dp(9).toFloat(), pointPaint)
+            pointPaint.color = Color.WHITE
+            canvas.drawCircle(width / 2f, height / 2f, dp(3).toFloat(), pointPaint)
+            pointPaint.color = GREEN
+        }
+    }
+
+    private enum class ConversationFilter(val label: String) {
+        ALL("All"), BUYING("Buying"), SELLING("Selling")
     }
 
     private fun label(text: String, size: Float, color: Int, bold: Boolean = false) = TextView(activity).apply {
@@ -622,13 +3399,56 @@ class ChatScreen(
         cornerRadius = radius.toFloat()
     }
 
+    private fun outlined(color: Int, radius: Int, stroke: Int) = rounded(color, radius).apply {
+        setStroke(dp(1), stroke)
+    }
+
+    private inner class ChatWallpaper : android.graphics.drawable.Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(232, 236, 231)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+        }
+        override fun draw(canvas: Canvas) {
+            canvas.drawColor(SURFACE)
+            val gap = dp(76)
+            for (y in 0..bounds.height() step gap) {
+                for (x in 0..bounds.width() step gap) {
+                    val left = x.toFloat() + if ((y / gap) % 2 == 0) dp(12) else dp(40)
+                    val top = y.toFloat() + dp(18)
+                    canvas.drawRoundRect(left, top, left + dp(18), top + dp(15), dp(5).toFloat(), dp(5).toFloat(), paint)
+                    canvas.drawLine(left + dp(4), top + dp(15), left + dp(4), top + dp(20), paint)
+                    canvas.drawLine(left + dp(4), top + dp(20), left + dp(10), top + dp(15), paint)
+                }
+            }
+        }
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(filter: android.graphics.ColorFilter?) { paint.colorFilter = filter }
+        @Deprecated("Deprecated in Android")
+        override fun getOpacity() = android.graphics.PixelFormat.OPAQUE
+    }
+
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()
 
     private companion object {
-        const val GREEN = 0xFF147A43.toInt()
+        const val GREEN = 0xFF00963E.toInt()
+        const val PALE_GREEN = 0xFFE3FADD.toInt()
+        const val SURFACE = 0xFFFAFBF8.toInt()
+        const val INK = 0xFF151B25.toInt()
+        const val BORDER = 0xFFEBEEF1.toInt()
         const val MUTED = 0xFF78857C.toInt()
         const val MAX_MESSAGE_CHARS = 4_000
+        const val MAX_ATTACHMENTS_PER_MESSAGE = 6
+        const val MAX_IMAGE_BYTES = 2_000_000
+        const val MAX_CACHED_CHAT_IMAGES = 4
+        const val MESSAGE_PAGE_SIZE = 100
         const val POLL_INTERVAL_MS = 5_000L
+        const val PRESENCE_HEARTBEAT_MS = 25_000L
         const val SAFETY_PREFERENCES = "herebuy_chat_safety_numbers"
+        const val CHAT_NOTIFICATION_PREFERENCES = "herebuy_chat_notification_preferences"
+        const val CHAT_PREFERENCES = "herebuy_chat_phase2"
+        const val SHOW_CHAT_PREVIEWS = "show_previews"
+        const val REQUEST_GALLERY = 8201
+        const val REQUEST_CAMERA = 8202
     }
 }

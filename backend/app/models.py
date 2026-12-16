@@ -2,8 +2,9 @@
 
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, JSON, BigInteger, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -25,6 +26,8 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(80), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    hide_presence: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class SignupVerification(Base):
@@ -63,6 +66,13 @@ class Listing(Base):
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     category: Mapped[str] = mapped_column(String(40), nullable=False)
     price: Mapped[float] = mapped_column(Float, nullable=False)
+    price_minor_units: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    currency_code: Mapped[str] = mapped_column(String(3), default="INR", nullable=False)
+    currency_exponent: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    inventory_quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), default=Decimal("1.000"), nullable=False)
+    reserved_quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), default=Decimal("0.000"), nullable=False)
+    quantity_unit: Mapped[str] = mapped_column(String(16), default="piece", nullable=False)
+    inventory_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     photo_urls: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     pickup_area: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     # A seller-selected pickup pin for this listing, never the seller's live location.
@@ -83,6 +93,7 @@ class PushDevice(Base):
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     radius_meters: Mapped[int] = mapped_column(Integer, default=5_000, nullable=False)
+    show_chat_previews: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
 
@@ -102,17 +113,22 @@ class ChatConversation(Base):
     __tablename__ = "chat_conversations"
     __table_args__ = (
         Index("uq_chat_conversations_key", "conversation_key", unique=True),
+        Index("uq_chat_conversation_listing_pair", "buyer_id", "seller_id", "listing_id", unique=True),
         Index("ix_chat_conversations_participant_a", "participant_a_id"),
         Index("ix_chat_conversations_participant_b", "participant_b_id"),
+        Index("ix_chat_conversations_participants_updated", "participant_a_id", "participant_b_id", "updated_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     conversation_key: Mapped[str] = mapped_column(String(64), nullable=False)
     participant_a_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     participant_b_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    buyer_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    seller_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
     listing_id: Mapped[str | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+    marketplace_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
 
 class ChatMessage(Base):
@@ -121,6 +137,7 @@ class ChatMessage(Base):
     __table_args__ = (
         Index("ix_chat_messages_conversation_created", "conversation_id", "created_at", "id"),
         Index("ix_chat_messages_recipient_created", "recipient_id", "created_at"),
+        Index("ix_chat_messages_sender_created", "sender_id", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -129,7 +146,260 @@ class ChatMessage(Base):
     recipient_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     sender_key_version: Mapped[int] = mapped_column(Integer, nullable=False)
     recipient_key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    attachment_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     ciphertext_for_sender: Mapped[str] = mapped_column(Text, nullable=False)
     ciphertext_for_recipient: Mapped[str] = mapped_column(Text, nullable=False)
     signature: Mapped[str] = mapped_column(String(1024), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ChatAttachment(Base):
+    """Stores only participant-encrypted image payloads and public validation metadata."""
+    __tablename__ = "chat_attachments"
+    __table_args__ = (
+        Index("ix_chat_attachments_conversation_created", "conversation_id", "created_at"),
+        Index("ix_chat_attachments_recipient", "recipient_id"),
+        Index("ix_chat_attachments_sender_created", "sender_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    message_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    sender_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    recipient_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    sender_key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    recipient_key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    media_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    ciphertext_for_sender: Mapped[str] = mapped_column(Text, nullable=False)
+    ciphertext_for_recipient: Mapped[str] = mapped_column(Text, nullable=False)
+    signature: Mapped[str] = mapped_column(String(1024), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ChatReadState(Base):
+    """Participant read cursor. Message content stays encrypted."""
+    __tablename__ = "chat_read_states"
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    message_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ChatDeliveryState(Base):
+    """Monotonic per-participant acknowledgement cursor used to sync delivered receipts."""
+    __tablename__ = "chat_delivery_states"
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    message_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    delivered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ChatBlock(Base):
+    __tablename__ = "chat_blocks"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    blocked_user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ChatReport(Base):
+    """Reports contain a category and conversation reference, never decrypted messages."""
+    __tablename__ = "chat_reports"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    reporter_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    reason: Mapped[str] = mapped_column(String(40), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ChatMarketplaceOffer(Base):
+    """Backend-authoritative immutable price/quantity snapshot for one negotiation turn."""
+    __tablename__ = "chat_marketplace_offers"
+    __table_args__ = (
+        Index("ix_chat_marketplace_offers_conversation_created", "conversation_id", "created_at", "id"),
+        Index("ix_chat_marketplace_offers_creator_created", "creator_id", "created_at"),
+        Index("uq_chat_marketplace_one_pending_offer", "conversation_id", unique=True,
+              sqlite_where=text("status = 'PENDING'"), postgresql_where=text("status = 'PENDING'")),
+        UniqueConstraint("creator_id", "idempotency_key", name="uq_chat_marketplace_offer_idempotency"),
+        CheckConstraint("quantity > 0", name="ck_chat_marketplace_offer_positive_quantity"),
+        CheckConstraint("proposed_total_minor >= 0", name="ck_chat_marketplace_offer_nonnegative_total"),
+        CheckConstraint("status IN ('PENDING','ACCEPTED','DECLINED','COUNTERED','WITHDRAWN','EXPIRED')",
+                        name="ck_chat_marketplace_offer_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    listing_id: Mapped[str | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), nullable=True)
+    creator_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    recipient_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    predecessor_id: Mapped[str | None] = mapped_column(ForeignKey("chat_marketplace_offers.id", ondelete="SET NULL"), nullable=True)
+    listing_title_snapshot: Mapped[str] = mapped_column(String(100), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    quantity_unit: Mapped[str] = mapped_column(String(16), nullable=False)
+    original_unit_price_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    original_total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    proposed_total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency_code: Mapped[str] = mapped_column(String(3), nullable=False)
+    currency_exponent: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(12), default="PENDING", nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(36), nullable=False)
+    state_action_idempotency_key: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ProductReservation(Base):
+    """A temporary hold against listing inventory; cancellation/expiry releases it."""
+    __tablename__ = "product_reservations"
+    __table_args__ = (
+        Index("ix_product_reservations_listing_status_expiry", "listing_id", "status", "expires_at"),
+        Index("ix_product_reservations_conversation_created", "conversation_id", "created_at"),
+        Index("uq_product_reservations_one_active_conversation", "conversation_id", unique=True,
+              sqlite_where=text("status = 'ACTIVE'"), postgresql_where=text("status = 'ACTIVE'")),
+        UniqueConstraint("offer_id", name="uq_product_reservation_offer"),
+        CheckConstraint("quantity > 0", name="ck_product_reservation_positive_quantity"),
+        CheckConstraint("status IN ('ACTIVE','CANCELLED','EXPIRED')", name="ck_product_reservation_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    offer_id: Mapped[str] = mapped_column(ForeignKey("chat_marketplace_offers.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    listing_id: Mapped[str | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), nullable=True)
+    buyer_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    seller_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    listing_title_snapshot: Mapped[str] = mapped_column(String(100), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    quantity_unit: Mapped[str] = mapped_column(String(16), nullable=False)
+    agreed_total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency_code: Mapped[str] = mapped_column(String(3), nullable=False)
+    currency_exponent: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), default="ACTIVE", nullable=False)
+    action_idempotency_key: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+
+class ChatMarketplaceEvent(Base):
+    """Stable timeline entry pointing at an offer or reservation's current authoritative state."""
+    __tablename__ = "chat_marketplace_events"
+    __table_args__ = (
+        Index("ix_chat_marketplace_events_conversation_created", "conversation_id", "created_at", "id"),
+        UniqueConstraint("offer_id", name="uq_chat_marketplace_event_offer"),
+        UniqueConstraint("reservation_id", name="uq_chat_marketplace_event_reservation"),
+        CheckConstraint("(offer_id IS NOT NULL AND reservation_id IS NULL) OR "
+                        "(offer_id IS NULL AND reservation_id IS NOT NULL)", name="ck_chat_marketplace_event_target"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(12), nullable=False)
+    offer_id: Mapped[str | None] = mapped_column(ForeignKey("chat_marketplace_offers.id", ondelete="CASCADE"), nullable=True)
+    reservation_id: Mapped[str | None] = mapped_column(ForeignKey("product_reservations.id", ondelete="CASCADE"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class PickupAppointment(Base):
+    """Backend-authoritative proposed or confirmed pickup time; optional notes stay encrypted."""
+    __tablename__ = "pickup_appointments"
+    __table_args__ = (
+        Index("ix_pickup_appointments_conversation_created", "conversation_id", "created_at"),
+        Index("ix_pickup_appointments_reservation_time", "reservation_id", "scheduled_at"),
+        Index("uq_pickup_appointments_pending_reservation", "reservation_id", unique=True,
+              sqlite_where=text("status = 'PENDING'"), postgresql_where=text("status = 'PENDING'")),
+        UniqueConstraint("creator_id", "idempotency_key", name="uq_pickup_appointment_idempotency"),
+        CheckConstraint("status IN ('PENDING','CONFIRMED','DECLINED','SUPERSEDED','WITHDRAWN','CANCELLED','EXPIRED')",
+                        name="ck_pickup_appointment_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    reservation_id: Mapped[str] = mapped_column(ForeignKey("product_reservations.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    listing_id: Mapped[str | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), nullable=True)
+    creator_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    recipient_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    supersedes_id: Mapped[str | None] = mapped_column(ForeignKey("pickup_appointments.id", ondelete="SET NULL"), nullable=True)
+    scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(12), default="PENDING", nullable=False)
+    # Signed E2EE envelope containing only optional instructions. Server cannot decrypt it.
+    payload_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    sender_key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    recipient_key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    ciphertext_for_sender: Mapped[str] = mapped_column(Text, nullable=False)
+    ciphertext_for_recipient: Mapped[str] = mapped_column(Text, nullable=False)
+    signature: Mapped[str] = mapped_column(String(1024), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(36), nullable=False)
+    action_idempotency_key: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ReservationExtensionRequest(Base):
+    """A buyer-requested extension that changes expiry only after seller approval."""
+    __tablename__ = "reservation_extension_requests"
+    __table_args__ = (
+        Index("ix_reservation_extensions_reservation_created", "reservation_id", "created_at"),
+        Index("uq_reservation_extensions_pending", "reservation_id", unique=True,
+              sqlite_where=text("status = 'PENDING'"), postgresql_where=text("status = 'PENDING'")),
+        UniqueConstraint("requester_id", "idempotency_key", name="uq_reservation_extension_idempotency"),
+        CheckConstraint("status IN ('PENDING','APPROVED','DECLINED','CANCELLED')", name="ck_reservation_extension_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    reservation_id: Mapped[str] = mapped_column(ForeignKey("product_reservations.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    requester_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    seller_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    requested_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), default="PENDING", nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(36), nullable=False)
+    action_idempotency_key: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class SharedPickupLocation(Base):
+    """Versioned seller-shared E2EE pickup payload with plaintext-free server metadata."""
+    __tablename__ = "shared_pickup_locations"
+    __table_args__ = (
+        Index("ix_shared_pickup_locations_conversation_created", "conversation_id", "created_at"),
+        Index("uq_shared_pickup_locations_current_conversation", "conversation_id", unique=True,
+              sqlite_where=text("status = 'CURRENT'"), postgresql_where=text("status = 'CURRENT'")),
+        UniqueConstraint("seller_id", "idempotency_key", name="uq_pickup_location_idempotency"),
+        CheckConstraint("status IN ('CURRENT','SUPERSEDED','REVOKED')", name="ck_shared_pickup_location_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    reservation_id: Mapped[str] = mapped_column(ForeignKey("product_reservations.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    listing_id: Mapped[str | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), nullable=True)
+    seller_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(12), default="CURRENT", nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    payload_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    sender_key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    recipient_key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    ciphertext_for_sender: Mapped[str] = mapped_column(Text, nullable=False)
+    ciphertext_for_recipient: Mapped[str] = mapped_column(Text, nullable=False)
+    signature: Mapped[str] = mapped_column(String(1024), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PickupReminder(Base):
+    """Durable at-most-once reminder marker for confirmed appointments."""
+    __tablename__ = "pickup_reminders"
+    __table_args__ = (UniqueConstraint("appointment_id", "minutes_before", name="uq_pickup_reminder_appointment_offset"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    appointment_id: Mapped[str] = mapped_column(ForeignKey("pickup_appointments.id", ondelete="CASCADE"), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
+    minutes_before: Mapped[int] = mapped_column(Integer, nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

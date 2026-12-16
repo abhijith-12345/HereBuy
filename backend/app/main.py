@@ -1,6 +1,7 @@
 """Creates the FastAPI app, configures startup, and mounts API routers."""
 
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 import json
 from time import perf_counter
@@ -13,9 +14,11 @@ from sqlalchemy import text
 from starlette.responses import JSONResponse, Response
 
 from app.config import API_PREFIX, validate_settings
-from app.database import Base, engine, prepare_development_schema
-from app.routers import auth, chat, listings, notifications
+from app.database import Base, engine, migrate_chat_schema, migrate_marketplace_schema, migrate_pickup_schema, prepare_development_schema
+from app.routers import auth, chat, listings, marketplace, notifications, pickups
 from app import models  # noqa: F401 - registers SQLAlchemy models on Base
+from app.marketplace import sweep_due_marketplace_state
+from app.routers.pickups import sweep_expired_pickup_proposals, sweep_pickup_reminders
 
 api_logger = logging.getLogger("herebuy.api")
 api_logger.setLevel(logging.INFO)
@@ -26,13 +29,39 @@ if not api_logger.handlers:
     api_logger.addHandler(api_handler)
 
 
+async def _marketplace_expiry_loop() -> None:
+    """Expires persisted offers and reservations after startup and on a short cadence."""
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await asyncio.to_thread(sweep_due_marketplace_state)
+            await asyncio.to_thread(sweep_expired_pickup_proposals)
+            await asyncio.to_thread(sweep_pickup_reminders)
+        except Exception:
+            api_logger.exception("Marketplace expiry sweep failed; it will retry")
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     """Runs configuration checks and database initialization before serving requests."""
     validate_settings()
     prepare_development_schema()
     Base.metadata.create_all(bind=engine)
-    yield
+    migrate_chat_schema()
+    migrate_marketplace_schema()
+    migrate_pickup_schema()
+    await asyncio.to_thread(sweep_due_marketplace_state)
+    await asyncio.to_thread(sweep_expired_pickup_proposals)
+    await asyncio.to_thread(sweep_pickup_reminders)
+    expiry_task = asyncio.create_task(_marketplace_expiry_loop())
+    try:
+        yield
+    finally:
+        expiry_task.cancel()
+        try:
+            await expiry_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
@@ -45,6 +74,8 @@ app.include_router(auth.router, prefix=API_PREFIX)
 app.include_router(listings.router, prefix=API_PREFIX)
 app.include_router(notifications.router, prefix=API_PREFIX)
 app.include_router(chat.router, prefix=API_PREFIX)
+app.include_router(marketplace.router, prefix=API_PREFIX)
+app.include_router(pickups.router, prefix=API_PREFIX)
 
 
 @app.exception_handler(RequestValidationError)

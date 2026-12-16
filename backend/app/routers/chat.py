@@ -3,18 +3,22 @@
 import base64
 import hashlib
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, or_, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import and_, or_, select, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.chat_keys import validate_encryption_public_key
+from app import chat_live
+from app.inventory import available_quantity, decimal_text, public_status
 from app.dependencies import get_current_user
-from app.models import ChatConversation, ChatMessage, ChatPublicKey, Listing, User
+from app.models import ChatAttachment, ChatConversation, ChatMessage, ChatPublicKey, ChatReadState, ChatDeliveryState, ChatBlock, ChatReport, Listing, User
 from app.schemas import (
     ChatConversationCreate,
     ChatConversationPublic,
@@ -24,16 +28,45 @@ from app.schemas import (
     ChatMessagePublic,
     ChatMessagesResponse,
     ChatPublicKeyResponse,
-    ChatUserLookup,
-    ChatUserPublic,
+    ChatReadRequest,
+    ChatBlockRequest,
+    ChatReportRequest,
+    ChatAttachmentCreate,
+    ChatAttachmentPublic,
+    ChatPresenceSessionRequest,
+    ChatPresencePrivacyRequest,
+    ChatTypingRequest,
 )
+from app.push_notifications import notify_chat_message
 
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 MAX_MESSAGES_PER_PAGE = 100
+MESSAGE_RATE_WINDOW_SECONDS = 60
+MAX_MESSAGES_PER_RATE_WINDOW = 30
+MAX_ATTACHMENTS_PER_MINUTE = 12
+MAX_ATTACHMENTS_PER_MESSAGE = 6
+MAX_ATTACHMENT_STORAGE_PER_ACCOUNT = 100 * 1024 * 1024
+
+
+def _sync_expired_presence(db: Session) -> None:
+    """Persists last-seen only when an ephemeral session expires, never per heartbeat."""
+    expired = chat_live.expire()
+    if not expired:
+        return
+    now = datetime.now(timezone.utc)
+    changed = False
+    for user_id in expired:
+        account = db.get(User, user_id)
+        if account is not None and not chat_live.is_online(user_id):
+            account.last_seen_at = now
+            changed = True
+    if changed:
+        db.commit()
 
 
 def _conversation_public(conversation: ChatConversation, user: User, db: Session) -> ChatConversationPublic:
+    _sync_expired_presence(db)
     peer_id = (
         conversation.participant_b_id
         if conversation.participant_a_id == user.id
@@ -43,6 +76,18 @@ def _conversation_public(conversation: ChatConversation, user: User, db: Session
     listing = db.get(Listing, conversation.listing_id) if conversation.listing_id else None
     if peer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation participant no longer exists")
+    latest = db.scalar(select(ChatMessage).where(ChatMessage.conversation_id == conversation.id)
+                       .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(1))
+    own_state = db.get(ChatReadState, (conversation.id, user.id))
+    peer_state = db.get(ChatReadState, (conversation.id, peer_id))
+    peer_delivery = db.get(ChatDeliveryState, (conversation.id, peer_id))
+    unread_query = select(func.count()).select_from(ChatMessage).where(
+        ChatMessage.conversation_id == conversation.id, ChatMessage.recipient_id == user.id)
+    if own_state:
+        cursor = db.get(ChatMessage, own_state.message_id)
+        if cursor:
+            unread_query = unread_query.where(or_(ChatMessage.created_at > cursor.created_at,
+                and_(ChatMessage.created_at == cursor.created_at, ChatMessage.id > cursor.id)))
     return ChatConversationPublic(
         id=conversation.id,
         peer_id=peer.id,
@@ -50,9 +95,43 @@ def _conversation_public(conversation: ChatConversation, user: User, db: Session
         peer_display_name=peer.display_name,
         listing_id=conversation.listing_id,
         listing_title=listing.title if listing else None,
+        listing_price=(float(Decimal(listing.price_minor_units).scaleb(-(listing.currency_exponent or 2)))
+                       if listing and listing.price_minor_units is not None else listing.price if listing else None),
+        listing_price_minor_units=listing.price_minor_units if listing else None,
+        listing_currency_code=listing.currency_code if listing else None,
+        listing_currency_exponent=listing.currency_exponent if listing else None,
+        listing_inventory_quantity=decimal_text(listing.inventory_quantity) if listing else None,
+        listing_reserved_quantity=decimal_text(listing.reserved_quantity) if listing else None,
+        listing_available_quantity=decimal_text(available_quantity(listing)) if listing else None,
+        listing_quantity_unit=listing.quantity_unit if listing else None,
+        listing_status=public_status(listing) if listing else None,
+        listing_thumbnail=listing.photo_urls[0] if listing and listing.photo_urls else None,
+        seller_id=conversation.seller_id or (listing.seller_id if listing else None),
+        buyer_id=conversation.buyer_id or ((peer_id if listing.seller_id == user.id else user.id) if listing else None),
+        unread_count=db.scalar(unread_query) or 0,
+        blocked_by_me=db.get(ChatBlock, (user.id, peer_id)) is not None,
+        messaging_blocked=_is_blocked(user.id, peer_id, db),
+        peer_read_message_id=peer_state.message_id if peer_state else None,
+        peer_read_message_created_at=(db.get(ChatMessage, peer_state.message_id).created_at if peer_state and db.get(ChatMessage, peer_state.message_id) else None),
+        peer_delivered_message_id=peer_delivery.message_id if peer_delivery else None,
+        peer_delivered_message_created_at=(db.get(ChatMessage, peer_delivery.message_id).created_at if peer_delivery and db.get(ChatMessage, peer_delivery.message_id) else None),
+        latest_message=ChatMessagePublic.model_validate(latest) if latest else None,
+        peer_online=not peer.hide_presence and chat_live.is_online(peer.id),
+        peer_typing=not peer.hide_presence and chat_live.is_typing(conversation.id, peer.id),
+        peer_last_seen_at=None if peer.hide_presence or chat_live.is_online(peer.id) else peer.last_seen_at,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
     )
+
+
+def _require_enquiry(conversation: ChatConversation | None, user: User, db: Session) -> ChatConversation:
+    if conversation is None or user.id not in (conversation.participant_a_id, conversation.participant_b_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conversation
+
+
+def _is_blocked(first: str, second: str, db: Session) -> bool:
+    return db.get(ChatBlock, (first, second)) is not None or db.get(ChatBlock, (second, first)) is not None
 
 
 def _decode_base64(value: str, field: str, *, minimum: int = 1) -> bytes:
@@ -60,6 +139,8 @@ def _decode_base64(value: str, field: str, *, minimum: int = 1) -> bytes:
         decoded = base64.b64decode(value, validate=True)
     except (ValueError, base64.binascii.Error):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{field} must be valid base64") from None
+    if base64.b64encode(decoded).decode("ascii") != value:
+        raise HTTPException(status_code=422, detail=f"{field} must use canonical base64")
     if len(decoded) < minimum:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{field} is too short")
     return decoded
@@ -72,11 +153,17 @@ def register_chat_key(
     db: Session = Depends(get_db),
 ) -> ChatPublicKeyResponse:
     """Adds an immutable client-generated public-key version for the authenticated account."""
+    try:
+        validate_encryption_public_key(payload.encryption_public_key)
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise HTTPException(status_code=422, detail="Unsupported chat encryption public key") from None
     signing_key_bytes = _decode_base64(payload.signing_public_key, "signing_public_key", minimum=32)
     try:
         signing_key = serialization.load_der_public_key(signing_key_bytes)
         if not isinstance(signing_key, ec.EllipticCurvePublicKey) or signing_key.curve.name != "secp256r1":
             raise ValueError("Unsupported signing key")
+        if signing_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != signing_key_bytes:
+            raise ValueError("Noncanonical signing key")
     except Exception:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unsupported chat signing key") from None
     latest_version = db.scalar(
@@ -150,19 +237,6 @@ def get_user_chat_keys(
     return _public_keys_for(user_id, db)
 
 
-@router.post("/users/lookup", response_model=ChatUserPublic)
-def lookup_chat_user(
-    payload: ChatUserLookup,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> ChatUserPublic:
-    """Finds an account by exact username without revealing contact information."""
-    peer = db.scalar(select(User).where(User.username == payload.username.strip()))
-    if peer is None or peer.id == user.id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No other HereBuy account found for that username")
-    return ChatUserPublic(id=peer.id, username=peer.username, display_name=peer.display_name)
-
-
 @router.get("/conversations", response_model=list[ChatConversationPublic])
 def get_conversations(
     user: User = Depends(get_current_user),
@@ -172,8 +246,7 @@ def get_conversations(
     conversations = db.scalars(
         select(ChatConversation)
         .where(or_(ChatConversation.participant_a_id == user.id, ChatConversation.participant_b_id == user.id))
-        .order_by(ChatConversation.updated_at.desc())
-        .limit(100)
+        .order_by(ChatConversation.updated_at.desc(), ChatConversation.id.desc())
     ).all()
     return [_conversation_public(conversation, user, db) for conversation in conversations]
 
@@ -187,7 +260,7 @@ def create_conversation(
     """Creates or returns the unique direct conversation for this pair and listing."""
     try:
         recipient_id = str(uuid.UUID(payload.recipient_id))
-        listing_id = str(uuid.UUID(payload.listing_id)) if payload.listing_id else None
+        listing_id = str(uuid.UUID(payload.listing_id))
     except ValueError:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid conversation identifier") from None
     if recipient_id == user.id:
@@ -195,10 +268,11 @@ def create_conversation(
     peer = db.get(User, recipient_id)
     if peer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    if listing_id is not None:
-        listing = db.get(Listing, listing_id)
-        if listing is None or listing.seller_id != peer.id:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Listing not found for that seller")
+    listing = db.get(Listing, listing_id)
+    if listing is None or listing.seller_id != peer.id:
+        raise HTTPException(status_code=404, detail="Listing not found for that seller")
+    if _is_blocked(user.id, peer.id, db):
+        raise HTTPException(status_code=403, detail="Messaging is blocked for this account")
 
     participant_a, participant_b = sorted((user.id, peer.id))
     unique_material = f"{participant_a}\n{participant_b}\n{listing_id or ''}".encode("utf-8")
@@ -211,6 +285,8 @@ def create_conversation(
             conversation_key=conversation_key,
             participant_a_id=participant_a,
             participant_b_id=participant_b,
+            buyer_id=user.id,
+            seller_id=peer.id,
             listing_id=listing_id,
         )
         db.add(conversation)
@@ -225,6 +301,11 @@ def create_conversation(
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Could not start conversation") from None
         else:
             db.refresh(conversation)
+    elif conversation.buyer_id is None or conversation.seller_id is None:
+        conversation.buyer_id = user.id
+        conversation.seller_id = peer.id
+        db.commit()
+        db.refresh(conversation)
     return _conversation_public(conversation, user, db)
 
 
@@ -232,14 +313,24 @@ def create_conversation(
 def get_messages(
     conversation_id: str,
     after: str | None = Query(default=None, min_length=36, max_length=36),
+    before: str | None = Query(default=None, min_length=36, max_length=36),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatMessagesResponse:
     """Returns ciphertext messages for one participant, with an optional message-ID cursor."""
     conversation = db.get(ChatConversation, conversation_id)
-    if conversation is None or user.id not in (conversation.participant_a_id, conversation.participant_b_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    _require_enquiry(conversation, user, db)
     query = select(ChatMessage).where(ChatMessage.conversation_id == conversation.id)
+    if after and before:
+        raise HTTPException(status_code=422, detail="Use one message cursor")
+    if before:
+        cursor = db.get(ChatMessage, before)
+        if cursor is None or cursor.conversation_id != conversation.id:
+            raise HTTPException(status_code=422, detail="Invalid message cursor")
+        query = query.where(or_(ChatMessage.created_at < cursor.created_at,
+            and_(ChatMessage.created_at == cursor.created_at, ChatMessage.id < cursor.id)))
+        messages = db.scalars(query.order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(MAX_MESSAGES_PER_PAGE)).all()
+        return ChatMessagesResponse(messages=[ChatMessagePublic.model_validate(message) for message in reversed(messages)])
     if after:
         cursor = db.get(ChatMessage, after)
         if cursor is None or cursor.conversation_id != conversation.id:
@@ -274,13 +365,14 @@ def send_message(
 ) -> ChatMessagePublic:
     """Persists signed ciphertext only and rejects messages without registered endpoint keys."""
     conversation = db.get(ChatConversation, conversation_id)
-    if conversation is None or user.id not in (conversation.participant_a_id, conversation.participant_b_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    _require_enquiry(conversation, user, db)
     expected_recipient = (
         conversation.participant_b_id
         if conversation.participant_a_id == user.id
         else conversation.participant_a_id
     )
+    if _is_blocked(user.id, expected_recipient, db):
+        raise HTTPException(status_code=403, detail="Messaging is blocked for this conversation")
     if payload.recipient_id != expected_recipient:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Recipient is not in this conversation")
     try:
@@ -288,8 +380,9 @@ def send_message(
     except ValueError:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid message identifier") from None
 
-    _decode_base64(payload.ciphertext_for_sender, "ciphertext_for_sender", minimum=32)
-    _decode_base64(payload.ciphertext_for_recipient, "ciphertext_for_recipient", minimum=32)
+    # Tink prefix (5), ephemeral X25519 public key (32), AES-GCM tag (16).
+    _decode_base64(payload.ciphertext_for_sender, "ciphertext_for_sender", minimum=53)
+    _decode_base64(payload.ciphertext_for_recipient, "ciphertext_for_recipient", minimum=53)
     signature_bytes = _decode_base64(payload.signature, "signature", minimum=32)
     sender_key = db.get(ChatPublicKey, (user.id, payload.sender_key_version))
     if sender_key is None:
@@ -298,7 +391,7 @@ def send_message(
     if recipient_key is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Recipient chat key is not registered")
 
-    signed_content = "\n".join((
+    signed_fields = "\n".join((
         "herebuy-chat-message-v1",
         conversation.id,
         message_id,
@@ -308,7 +401,8 @@ def send_message(
         str(payload.recipient_key_version),
         payload.ciphertext_for_sender,
         payload.ciphertext_for_recipient,
-    )).encode("utf-8")
+    ))
+    signed_content = (signed_fields + (("\n" + ",".join(payload.attachment_ids)) if payload.attachment_ids else "")).encode("utf-8")
     try:
         signing_key_bytes = _decode_base64(sender_key.signing_public_key, "stored signing key", minimum=32)
         signing_key = serialization.load_der_public_key(signing_key_bytes)
@@ -320,14 +414,14 @@ def send_message(
     except Exception:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid chat message signature") from None
 
-    existing = db.get(ChatMessage, message_id)
-    if existing is not None:
+    def existing_response(existing: ChatMessage) -> ChatMessagePublic:
         same_message = (
             existing.conversation_id == conversation.id
             and existing.sender_id == user.id
             and existing.recipient_id == expected_recipient
             and existing.sender_key_version == payload.sender_key_version
             and existing.recipient_key_version == payload.recipient_key_version
+            and (existing.attachment_ids or []) == payload.attachment_ids
             and existing.ciphertext_for_sender == payload.ciphertext_for_sender
             and existing.ciphertext_for_recipient == payload.ciphertext_for_recipient
             and existing.signature == payload.signature
@@ -336,6 +430,46 @@ def send_message(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Message ID was already used")
         return ChatMessagePublic.model_validate(existing)
 
+    existing = db.get(ChatMessage, message_id)
+    if existing is not None:
+        return existing_response(existing)
+
+    rate_window_start = datetime.now(timezone.utc) - timedelta(seconds=MESSAGE_RATE_WINDOW_SECONDS)
+    recent_message_count = db.scalar(
+        select(func.count()).select_from(ChatMessage).where(
+            ChatMessage.sender_id == user.id,
+            ChatMessage.created_at >= rate_window_start,
+        )
+    ) or 0
+    if recent_message_count >= MAX_MESSAGES_PER_RATE_WINDOW:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="You are sending messages too quickly. Please wait a minute and try again.",
+            headers={"Retry-After": str(MESSAGE_RATE_WINDOW_SECONDS)},
+        )
+
+    for account_id, version in ((user.id, payload.sender_key_version), (expected_recipient, payload.recipient_key_version)):
+        latest = db.scalar(select(func.max(ChatPublicKey.key_version)).where(ChatPublicKey.user_id == account_id))
+        if latest != version:
+            raise HTTPException(status_code=409, detail="Chat keys changed; verify the safety number and retry")
+
+    if len(set(payload.attachment_ids)) != len(payload.attachment_ids):
+        raise HTTPException(status_code=422, detail="Attachment IDs must be unique")
+    if payload.attachment_ids:
+        if len(payload.attachment_ids) > MAX_ATTACHMENTS_PER_MESSAGE:
+            raise HTTPException(status_code=422, detail="A message can include up to six images")
+        attachments = db.scalars(select(ChatAttachment).where(ChatAttachment.id.in_(payload.attachment_ids))).all()
+        if len(attachments) != len(payload.attachment_ids) or any(
+            attachment.message_id != message_id
+            or attachment.conversation_id != conversation.id
+            or attachment.sender_id != user.id
+            or attachment.recipient_id != expected_recipient
+            or attachment.sender_key_version != payload.sender_key_version
+            or attachment.recipient_key_version != payload.recipient_key_version
+            for attachment in attachments
+        ):
+            raise HTTPException(status_code=422, detail="Message attachments are missing or belong to another conversation")
+
     message = ChatMessage(
         id=message_id,
         conversation_id=conversation.id,
@@ -343,6 +477,7 @@ def send_message(
         recipient_id=expected_recipient,
         sender_key_version=payload.sender_key_version,
         recipient_key_version=payload.recipient_key_version,
+        attachment_ids=payload.attachment_ids,
         ciphertext_for_sender=payload.ciphertext_for_sender,
         ciphertext_for_recipient=payload.ciphertext_for_recipient,
         signature=payload.signature,
@@ -350,6 +485,308 @@ def send_message(
     )
     conversation.updated_at = message.created_at
     db.add(message)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = db.get(ChatMessage, message_id)
+        if existing is None:
+            raise HTTPException(status_code=409, detail="Conversation changed; retry") from None
+        return existing_response(existing)
     db.refresh(message)
+    recipient = db.get(User, expected_recipient)
+    listing = db.get(Listing, conversation.listing_id) if conversation.listing_id else None
+    notify_chat_message(message, conversation, user, recipient, listing, db)
     return ChatMessagePublic.model_validate(message)
+
+
+def _attachment_public(attachment: ChatAttachment, user_id: str) -> ChatAttachmentPublic:
+    sender_bytes = base64.b64decode(attachment.ciphertext_for_sender)
+    recipient_bytes = base64.b64decode(attachment.ciphertext_for_recipient)
+    if user_id == attachment.sender_id:
+        ciphertext = attachment.ciphertext_for_sender
+    elif user_id == attachment.recipient_id:
+        ciphertext = attachment.ciphertext_for_recipient
+    else:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return ChatAttachmentPublic(
+        id=attachment.id,
+        conversation_id=attachment.conversation_id,
+        message_id=attachment.message_id,
+        sender_id=attachment.sender_id,
+        recipient_id=attachment.recipient_id,
+        sender_key_version=attachment.sender_key_version,
+        recipient_key_version=attachment.recipient_key_version,
+        media_type=attachment.media_type,
+        size_bytes=attachment.size_bytes,
+        sender_ciphertext_sha256=hashlib.sha256(sender_bytes).hexdigest(),
+        recipient_ciphertext_sha256=hashlib.sha256(recipient_bytes).hexdigest(),
+        ciphertext=ciphertext,
+        signature=attachment.signature,
+        created_at=attachment.created_at,
+    )
+
+
+@router.post("/conversations/{conversation_id}/attachments", response_model=ChatAttachmentPublic, status_code=201)
+def upload_attachment(
+    conversation_id: str,
+    payload: ChatAttachmentCreate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ChatAttachmentPublic:
+    """Stores signed encrypted image envelopes for one conversation; plaintext is never uploaded."""
+    conversation = _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    recipient_id = conversation.participant_b_id if conversation.participant_a_id == user.id else conversation.participant_a_id
+    if payload.recipient_id != recipient_id:
+        raise HTTPException(status_code=422, detail="Recipient is not in this conversation")
+    if _is_blocked(user.id, recipient_id, db):
+        raise HTTPException(status_code=403, detail="Messaging is blocked for this conversation")
+    try:
+        attachment_id = str(uuid.UUID(payload.id))
+        message_id = str(uuid.UUID(payload.message_id))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid attachment identifier") from None
+    sender_bytes = _decode_base64(payload.ciphertext_for_sender, "ciphertext_for_sender", minimum=53)
+    recipient_bytes = _decode_base64(payload.ciphertext_for_recipient, "ciphertext_for_recipient", minimum=53)
+    max_ciphertext_bytes = 2_000_128
+    if len(sender_bytes) > max_ciphertext_bytes or len(recipient_bytes) > max_ciphertext_bytes:
+        raise HTTPException(status_code=413, detail="Compressed image must be no larger than 2 MB")
+    signature_bytes = _decode_base64(payload.signature, "signature", minimum=32)
+    sender_key = db.get(ChatPublicKey, (user.id, payload.sender_key_version))
+    recipient_key = db.get(ChatPublicKey, (recipient_id, payload.recipient_key_version))
+    if sender_key is None or recipient_key is None:
+        raise HTTPException(status_code=409, detail="Chat key version is not registered")
+    latest_sender = db.scalar(select(func.max(ChatPublicKey.key_version)).where(ChatPublicKey.user_id == user.id))
+    latest_recipient = db.scalar(select(func.max(ChatPublicKey.key_version)).where(ChatPublicKey.user_id == recipient_id))
+    if latest_sender != payload.sender_key_version or latest_recipient != payload.recipient_key_version:
+        raise HTTPException(status_code=409, detail="Chat keys changed; verify the safety number and retry")
+    signed = "\n".join((
+        "herebuy-chat-attachment-v1", conversation.id, attachment_id, message_id,
+        user.id, recipient_id, str(payload.sender_key_version), str(payload.recipient_key_version),
+        payload.media_type, str(payload.size_bytes), hashlib.sha256(sender_bytes).hexdigest(),
+        hashlib.sha256(recipient_bytes).hexdigest(),
+    )).encode("utf-8")
+    try:
+        signing_key_bytes = _decode_base64(sender_key.signing_public_key, "stored signing key", minimum=32)
+        signing_key = serialization.load_der_public_key(signing_key_bytes)
+        if not isinstance(signing_key, ec.EllipticCurvePublicKey) or signing_key.curve.name != "secp256r1":
+            raise ValueError("Unsupported signing key")
+        signing_key.verify(signature_bytes, signed, ec.ECDSA(hashes.SHA256()))
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=422, detail="Invalid attachment signature") from None
+
+    existing = db.get(ChatAttachment, attachment_id)
+    if existing is not None:
+        if (
+            existing.conversation_id != conversation.id or existing.message_id != message_id
+            or existing.sender_id != user.id or existing.recipient_id != recipient_id
+            or existing.ciphertext_for_sender != payload.ciphertext_for_sender
+            or existing.ciphertext_for_recipient != payload.ciphertext_for_recipient
+            or existing.signature != payload.signature
+        ):
+            raise HTTPException(status_code=409, detail="Attachment ID was already used")
+        return _attachment_public(existing, user.id)
+
+    recent_count = db.scalar(select(func.count()).select_from(ChatAttachment).where(
+        ChatAttachment.sender_id == user.id,
+        ChatAttachment.created_at >= datetime.now(timezone.utc) - timedelta(seconds=60),
+    )) or 0
+    if recent_count >= MAX_ATTACHMENTS_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="Too many image uploads. Try again shortly.", headers={"Retry-After": "60"})
+    stored_bytes = db.scalar(select(func.coalesce(func.sum(ChatAttachment.size_bytes), 0)).where(
+        or_(ChatAttachment.sender_id == user.id, ChatAttachment.recipient_id == user.id)
+    )) or 0
+    if stored_bytes + payload.size_bytes > MAX_ATTACHMENT_STORAGE_PER_ACCOUNT:
+        raise HTTPException(status_code=413, detail="Chat image storage limit reached for this account")
+    attachment = ChatAttachment(
+        id=attachment_id, conversation_id=conversation.id, message_id=message_id,
+        sender_id=user.id, recipient_id=recipient_id,
+        sender_key_version=payload.sender_key_version, recipient_key_version=payload.recipient_key_version,
+        media_type=payload.media_type, size_bytes=payload.size_bytes,
+        ciphertext_for_sender=payload.ciphertext_for_sender,
+        ciphertext_for_recipient=payload.ciphertext_for_recipient,
+        signature=payload.signature, created_at=datetime.now(timezone.utc),
+    )
+    db.add(attachment)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = db.get(ChatAttachment, attachment_id)
+        if existing is None:
+            raise HTTPException(status_code=409, detail="Conversation changed; retry image upload") from None
+        return _attachment_public(existing, user.id)
+    db.refresh(attachment)
+    return _attachment_public(attachment, user.id)
+
+
+@router.get("/conversations/{conversation_id}/attachments/{attachment_id}", response_model=ChatAttachmentPublic)
+def get_attachment(
+    conversation_id: str, attachment_id: str,
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+) -> ChatAttachmentPublic:
+    conversation = _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    attachment = db.get(ChatAttachment, attachment_id)
+    if attachment is None or attachment.conversation_id != conversation.id:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return _attachment_public(attachment, user.id)
+
+
+@router.delete("/conversations/{conversation_id}/attachments/{attachment_id}", status_code=204)
+def cancel_attachment(
+    conversation_id: str, attachment_id: str,
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+) -> Response:
+    conversation = _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    attachment = db.get(ChatAttachment, attachment_id)
+    if attachment is None or attachment.conversation_id != conversation.id or attachment.sender_id != user.id:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    if db.scalar(select(ChatMessage.id).where(ChatMessage.id == attachment.message_id)) is not None:
+        raise HTTPException(status_code=409, detail="Image is already part of a sent message")
+    db.delete(attachment)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/conversations/{conversation_id}", response_model=ChatConversationPublic)
+def get_conversation(conversation_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conversation = _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    return _conversation_public(conversation, user, db)
+
+
+@router.put("/presence/session", status_code=204)
+def update_presence_session(
+    payload: ChatPresenceSessionRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Updates a short-lived per-device heartbeat without persisting every heartbeat."""
+    _sync_expired_presence(db)
+    try:
+        session_id = str(uuid.UUID(payload.session_id))
+        went_offline = chat_live.set_session(user.id, session_id, payload.active)
+    except ValueError as error:
+        if "Too many" in str(error):
+            raise HTTPException(status_code=429, detail=str(error)) from None
+        raise HTTPException(status_code=422, detail="Invalid session identifier") from None
+    if went_offline:
+        user.last_seen_at = datetime.now(timezone.utc)
+        db.commit()
+    return Response(status_code=204)
+
+
+@router.put("/presence/privacy")
+def update_presence_privacy(
+    payload: ChatPresencePrivacyRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Persists the authenticated account's online/last-seen visibility preference."""
+    user.hide_presence = payload.hide_presence
+    db.commit()
+    return {"hide_presence": user.hide_presence}
+
+
+@router.put("/conversations/{conversation_id}/typing", status_code=204)
+def update_typing(
+    conversation_id: str,
+    payload: ChatTypingRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Publishes an expiring typing event in process memory, without a database row."""
+    conversation = _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    peer_id = conversation.participant_b_id if conversation.participant_a_id == user.id else conversation.participant_a_id
+    if payload.typing and _is_blocked(user.id, peer_id, db):
+        raise HTTPException(status_code=403, detail="Messaging is blocked for this conversation")
+    try:
+        chat_live.set_typing(conversation_id, user.id, payload.typing)
+    except ValueError as error:
+        raise HTTPException(status_code=429, detail=str(error), headers={"Retry-After": "60"}) from None
+    return Response(status_code=204)
+
+
+@router.post("/conversations/{conversation_id}/messages/{message_id}/delivered", status_code=204)
+def mark_delivered(
+    conversation_id: str, message_id: str,
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Records recipient-client acknowledgement once; delivery state never moves backwards."""
+    _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    message = db.get(ChatMessage, message_id)
+    if message is None or message.conversation_id != conversation_id or message.recipient_id != user.id:
+        raise HTTPException(status_code=404, detail="Message not found")
+    now = datetime.now(timezone.utc)
+    state = db.get(ChatDeliveryState, (conversation_id, user.id))
+    previous = db.get(ChatMessage, state.message_id) if state else None
+    if state is None:
+        state = ChatDeliveryState(conversation_id=conversation_id, user_id=user.id, message_id=message.id, delivered_at=now)
+        db.add(state)
+    elif not previous or (message.created_at, message.id) > (previous.created_at, previous.id):
+        state.message_id = message.id
+        state.delivered_at = now
+    db.execute(update(ChatMessage).where(
+        ChatMessage.conversation_id == conversation_id,
+        ChatMessage.recipient_id == user.id,
+        or_(ChatMessage.created_at < message.created_at,
+            and_(ChatMessage.created_at == message.created_at, ChatMessage.id <= message.id)),
+    ).values(delivered_at=func.coalesce(ChatMessage.delivered_at, now)))
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/conversations/{conversation_id}/read", status_code=204)
+def mark_read(conversation_id: str, payload: ChatReadRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    message = db.get(ChatMessage, payload.message_id)
+    if message is None or message.conversation_id != conversation_id:
+        raise HTTPException(status_code=422, detail="Invalid read cursor")
+    state = db.get(ChatReadState, (conversation_id, user.id))
+    previous = db.get(ChatMessage, state.message_id) if state else None
+    if previous and (previous.created_at, previous.id) >= (message.created_at, message.id):
+        return
+    if state is None:
+        state = ChatReadState(conversation_id=conversation_id, user_id=user.id, message_id=message.id)
+        db.add(state)
+    now = datetime.now(timezone.utc)
+    if not previous or (message.created_at, message.id) > (previous.created_at, previous.id):
+        state.message_id = message.id
+        state.read_at = now
+    db.execute(update(ChatMessage).where(
+        ChatMessage.conversation_id == conversation_id,
+        ChatMessage.recipient_id == user.id,
+        or_(ChatMessage.created_at < message.created_at,
+            and_(ChatMessage.created_at == message.created_at, ChatMessage.id <= message.id)),
+    ).values(delivered_at=func.coalesce(ChatMessage.delivered_at, now), read_at=func.coalesce(ChatMessage.read_at, now)))
+    delivered_state = db.get(ChatDeliveryState, (conversation_id, user.id))
+    previous_delivery = db.get(ChatMessage, delivered_state.message_id) if delivered_state else None
+    if delivered_state is None:
+        db.add(ChatDeliveryState(conversation_id=conversation_id, user_id=user.id, message_id=message.id, delivered_at=now))
+    elif not previous_delivery or (message.created_at, message.id) > (previous_delivery.created_at, previous_delivery.id):
+        delivered_state.message_id = message.id
+        delivered_state.delivered_at = now
+    db.commit()
+
+
+@router.post("/conversations/{conversation_id}/block", response_model=ChatConversationPublic)
+def set_block(conversation_id: str, payload: ChatBlockRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conversation = _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    peer_id = conversation.participant_b_id if conversation.participant_a_id == user.id else conversation.participant_a_id
+    block = db.get(ChatBlock, (user.id, peer_id))
+    if payload.blocked and block is None:
+        db.add(ChatBlock(user_id=user.id, blocked_user_id=peer_id))
+    elif not payload.blocked and block is not None:
+        db.delete(block)
+    db.commit()
+    return _conversation_public(conversation, user, db)
+
+
+@router.post("/conversations/{conversation_id}/report", status_code=201)
+def report_conversation(conversation_id: str, payload: ChatReportRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_enquiry(db.get(ChatConversation, conversation_id), user, db)
+    report = ChatReport(conversation_id=conversation_id, reporter_id=user.id, reason=payload.reason)
+    db.add(report)
+    db.commit()
+    return {"id": report.id, "status": "submitted"}

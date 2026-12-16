@@ -23,6 +23,7 @@ object HereBuyPush {
     const val CHANNEL_ID = "nearby_products"
     private const val PREFS = "herebuy_push"
     private const val TOKEN_KEY = "fcm_token"
+    private const val ACTIVE_CHAT_KEY = "active_chat_conversation"
 
     fun isConfigured(): Boolean = BuildConfig.FIREBASE_API_KEY.isNotBlank() &&
         BuildConfig.FIREBASE_APP_ID.isNotBlank() && BuildConfig.FIREBASE_PROJECT_ID.isNotBlank() &&
@@ -54,14 +55,23 @@ object HereBuyPush {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Nearby products", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "Alerts about new products posted within your selected radius."
+                NotificationChannel(CHANNEL_ID, "Messages and nearby products", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "New encrypted messages and products posted within your selected radius."
                 }
             )
         }
     }
 
-    fun show(context: Context, title: String, body: String, listingId: String?) {
+    fun setActiveConversation(context: Context, conversationId: String?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(ACTIVE_CHAT_KEY, conversationId)
+            .apply()
+    }
+
+    fun isViewingConversation(context: Context, conversationId: String): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ACTIVE_CHAT_KEY, null) == conversationId
+
+    fun show(context: Context, title: String, body: String, listingId: String?, conversationId: String? = null) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -69,9 +79,10 @@ object HereBuyPush {
         val openApp = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             listingId?.let { putExtra("listing_id", it) }
+            conversationId?.let { putExtra("chat_conversation_id", it) }
         }
         val pendingIntent = PendingIntent.getActivity(
-            context, listingId?.hashCode() ?: body.hashCode(), openApp,
+            context, conversationId?.hashCode() ?: listingId?.hashCode() ?: body.hashCode(), openApp,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -86,7 +97,7 @@ object HereBuyPush {
             .setCategory(Notification.CATEGORY_SOCIAL)
             .setPriority(Notification.PRIORITY_HIGH)
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager.notify(listingId?.hashCode() ?: body.hashCode(), notification.build())
+        manager.notify(conversationId?.hashCode() ?: listingId?.hashCode() ?: body.hashCode(), notification.build())
     }
 }
 
@@ -98,11 +109,14 @@ class HereBuyMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         val data = message.data
+        val conversationId = data["conversation_id"]
+        if (conversationId != null && HereBuyPush.isViewingConversation(this, conversationId)) return
         HereBuyPush.show(
             this,
-            data["title"] ?: "New nearby product",
-            data["body"] ?: "A product was posted near you.",
-            data["listing_id"]
+            data["title"] ?: if (conversationId != null) "New message" else "New nearby product",
+            data["body"] ?: if (conversationId != null) "You have a new encrypted message." else "A product was posted near you.",
+            data["listing_id"],
+            conversationId
         )
     }
 }

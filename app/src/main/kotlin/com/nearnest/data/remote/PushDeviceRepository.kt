@@ -10,13 +10,14 @@ class PushDeviceRepository {
     suspend fun register(
         accessToken: String,
         pushToken: String,
-        latitude: Double,
-        longitude: Double,
-        radiusKm: Int
+        latitude: Double?,
+        longitude: Double?,
+        radiusKm: Int,
+        showChatPreviews: Boolean = false
     ) {
         val response = ApiClientProvider.client.put("${ApiClientProvider.baseUrl}/notifications/device") {
             bearerAuth(accessToken)
-            setBody(PushDeviceRequest(pushToken, latitude, longitude, radiusKm * 1_000))
+            setBody(PushDeviceRequest(pushToken, latitude, longitude, radiusKm * 1_000, showChatPreviews))
         }
         response.requireSuccess()
     }

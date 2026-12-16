@@ -67,9 +67,17 @@ data class ListingItem(
     val id: String,
     @SerialName("seller_id") val sellerId: String,
     val title: String,
+    @SerialName("photo_urls") val photoUrls: List<String> = emptyList(),
     val description: String,
     val category: String,
     val price: Double,
+    @SerialName("price_minor_units") val priceMinorUnits: Long = 0L,
+    @SerialName("currency_code") val currencyCode: String = "INR",
+    @SerialName("currency_exponent") val currencyExponent: Int = 2,
+    @SerialName("inventory_quantity") val inventoryQuantity: String = "1",
+    @SerialName("reserved_quantity") val reservedQuantity: String = "0",
+    @SerialName("available_quantity") val availableQuantity: String = "1",
+    @SerialName("quantity_unit") val quantityUnit: String = "piece",
     @SerialName("pickup_area") val pickupArea: String,
     val latitude: Double,
     val longitude: Double,
@@ -88,7 +96,8 @@ data class ListingAlertsResponse(
 @Serializable
 data class PushDeviceRequest(
     val token: String,
-    val latitude: Double,
-    val longitude: Double,
-    @SerialName("radius_meters") val radiusMeters: Int
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    @SerialName("radius_meters") val radiusMeters: Int = 5_000,
+    @SerialName("show_chat_previews") val showChatPreviews: Boolean = false
 )

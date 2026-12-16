@@ -8,6 +8,7 @@ import android.app.AlertDialog
 import android.widget.LinearLayout
 import android.widget.Button
 import com.nearnest.data.remote.NearbyListing
+import com.nearnest.data.remote.MarketplaceMoney
 import java.text.NumberFormat
 import java.util.Locale
 import android.content.pm.PackageManager
@@ -70,9 +71,6 @@ class MapScreen(private val activity: Activity) {
     private lateinit var mapRoot: FrameLayout
     private var listingCard: View? = null
     private val listingFormat = Locale.forLanguageTag("en-IN")
-    private val prices = NumberFormat.getCurrencyInstance(listingFormat).apply {
-        minimumFractionDigits = 0
-    }
     var onMapBearingChanged: ((Float) -> Unit)? = null
     var onStartChatWithSeller: ((sellerId: String, listingId: String) -> Unit)? = null
 
@@ -309,7 +307,14 @@ class MapScreen(private val activity: Activity) {
 
     private fun showListingCard(listing: NearbyListing, position: LatLng) {
         dismissListingCard()
-        val price = prices.format(listing.price)
+        val price = MarketplaceMoney.formatMinor(
+            listing.priceMinorUnits, listing.currencyCode, listing.currencyExponent, listingFormat
+        ) + "/${listing.quantityUnit}"
+        val availability = when (listing.status.lowercase()) {
+            "reserved" -> "Reserved"
+            "unavailable" -> "Currently unavailable"
+            else -> "${MarketplaceMoney.formatQuantity(listing.availableQuantity, listing.quantityUnit)} available"
+        }
         val distance = NumberFormat.getNumberInstance(listingFormat).apply {
             maximumFractionDigits = 1
         }.format(listing.distanceMeters / 1_000.0) + " km away"
@@ -328,6 +333,11 @@ class MapScreen(private val activity: Activity) {
                 textSize = 16f
                 setTextColor(Color.rgb(20, 122, 67))
                 typeface = Typeface.DEFAULT_BOLD
+            })
+            addView(TextView(activity).apply {
+                text = availability
+                textSize = 12f
+                setTextColor(Color.rgb(75, 97, 81))
             })
             addView(TextView(activity).apply {
                 text = distance
@@ -393,6 +403,11 @@ class MapScreen(private val activity: Activity) {
             })
         }
         addText(price, 24f, Color.rgb(20, 122, 67), bold = true)
+        addText(when (listing.status.lowercase()) {
+            "reserved" -> "Reserved"
+            "unavailable" -> "Currently unavailable"
+            else -> "${MarketplaceMoney.formatQuantity(listing.availableQuantity, listing.quantityUnit)} available"
+        }, 14f, Color.rgb(75, 97, 81), bold = true)
         addText(listOf(listing.category, distance, listing.pickupArea)
             .filter { it.isNotBlank() }.joinToString(" · "), 14f, Color.rgb(75, 97, 81))
         addText(listing.description.ifBlank { "No description provided." }, 16f, Color.rgb(35, 55, 45))
