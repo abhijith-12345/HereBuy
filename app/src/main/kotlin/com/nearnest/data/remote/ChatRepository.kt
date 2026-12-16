@@ -25,7 +25,22 @@ class ChatRepository(context: Context) {
     class RecipientKeysUnavailableException : Exception("Waiting for secure delivery")
     private val crypto = ChatCryptoManager(context.applicationContext)
     private val identityMutex = Mutex()
+    private val historyCacheMutex = Mutex()
+    private val historyCache = ChatHistoryCache(java.io.File(context.applicationContext.noBackupFilesDir, "chat-history"),
+        crypto::protectLocalData, crypto::unprotectLocalData)
     private val trustedKeys = context.applicationContext.getSharedPreferences("herebuy_chat_trusted_keys", Context.MODE_PRIVATE)
+
+    suspend fun getCachedMessages(userId: String, conversation: ChatConversation, safetyNumber: String?): List<DecryptedChatMessage>? =
+        withContext(Dispatchers.IO) {
+            if (safetyNumber == null) return@withContext null
+            val version = crypto.localKeyVersion(userId) ?: return@withContext null
+            historyCacheMutex.withLock { historyCache.load(userId, conversation, version, safetyNumber) }
+        }
+
+    suspend fun cacheMessages(userId: String, conversation: ChatConversation, keyVersion: Int,
+        safetyNumber: String, messages: List<DecryptedChatMessage>) = withContext(Dispatchers.IO) {
+        historyCacheMutex.withLock { historyCache.save(userId, conversation, keyVersion, safetyNumber, messages) }
+    }
 
     /** Creates or verifies this device's chat keys before any conversation is opened. */
     suspend fun ensureIdentity(accessToken: String, userId: String): ChatLocalIdentity = identityMutex.withLock {

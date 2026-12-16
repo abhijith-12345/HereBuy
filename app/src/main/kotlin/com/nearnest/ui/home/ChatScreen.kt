@@ -57,7 +57,6 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
@@ -107,6 +106,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -140,7 +140,7 @@ class ChatScreen(
     private var toolbar: LinearLayout? = null
     private var body: FrameLayout? = null
     private var messagesColumn: LinearLayout? = null
-    private var messagesScroll: ScrollView? = null
+    private var messagesScroll: ChatTimelineScrollView? = null
     private var composer: LinearLayout? = null
     private var securityNotice: TextView? = null
     private var productReplyStrip: LinearLayout? = null
@@ -196,6 +196,9 @@ class ChatScreen(
     private var messageRefreshJob: Job? = null
     private var earlierMessagesJob: Job? = null
     private var openingConversationJob: Job? = null
+    private var cachedMessagesJob: Job? = null
+    private var showingCachedMessages = false
+    private var cachedRefreshFailed = false
     private var isLoadingEarlierMessages = false
     private var earlierMessagesFailed = false
     private var historyLoadArmed = false
@@ -205,7 +208,8 @@ class ChatScreen(
     private var renderedAttachmentPreviews: List<Pair<String, Bitmap>>? = null
     private var timelineConversationId: String? = null
     private var timelineTailId: String? = null
-    private var timelineRenderVersion = 0
+    private var attachmentLoadsScheduled = false
+    private var lastTimelineScrollAt = 0L
     private var timelineTouchVersion = 0
     private val timelineRows = mutableMapOf<String, RenderedTimelineRow>()
     private var marketplaceEvents: List<MarketplaceEvent> = emptyList()
@@ -249,7 +253,7 @@ class ChatScreen(
             visibility = if (isNetworkConnected()) View.GONE else View.VISIBLE
         }
         body = FrameLayout(activity).apply { background = ChatWallpaper() }
-        messagesScroll = ScrollView(activity).apply {
+        messagesScroll = ChatTimelineScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             isSmoothScrollingEnabled = false
@@ -269,11 +273,12 @@ class ChatScreen(
         }
         messagesScroll?.addView(messagesColumn, FrameLayout.LayoutParams(-1, -2))
         messagesScroll?.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+            lastTimelineScrollAt = android.os.SystemClock.uptimeMillis()
             scheduleVisibleAttachmentLoads()
-            if (historyLoadArmed && scrollY < oldScrollY && scrollY <= dp(120)) loadEarlierMessages()
+            if (historyLoadArmed && scrollY < oldScrollY && scrollY <= dp(600)) loadEarlierMessages()
         }
         messagesScroll?.addOnLayoutChangeListener { view, _, top, _, bottom, _, oldTop, _, oldBottom ->
-            val scroll = view as ScrollView
+            val scroll = view as ChatTimelineScrollView
             val previousHeight = oldBottom - oldTop
             val height = bottom - top
             val content = scroll.getChildAt(0)
@@ -435,6 +440,7 @@ class ChatScreen(
     }
 
     fun onDestroy() {
+        cachedMessagesJob?.cancel()
         openingConversationJob?.cancel()
         messageRefreshJob?.cancel()
         earlierMessagesJob?.cancel()
@@ -896,68 +902,87 @@ class ChatScreen(
         val activeToken = token ?: accessToken ?: return
         val conversation = currentConversation ?: return
         if (isRefreshing || messageRefreshJob?.isActive == true) return
+        cachedRefreshFailed = false
         var generation = messagePagination.generation
         val initialTouchVersion = timelineTouchVersion
         fun isCurrent() = currentConversation?.id == conversation.id && messagePagination.generation == generation
         messageRefreshJob = scope.launch {
             try {
-                val updated = repository.getConversation(activeToken, conversation.id)
-                if (!isCurrent()) return@launch
-                currentConversation = updated
-                updateConversationInInbox(updated)
-                val keyCheckWasUnavailable = peerKeyCheckUnavailable
-                checkConversationKey(activeToken, conversation)
-                if (!isCurrent()) return@launch
-                renderConversation()
-                if (keyCheckWasUnavailable && !peerKeyCheckUnavailable && !peerKeyChanged) {
-                    displayedMessages.clear()
-                    messagePagination.reset()
-                    generation = messagePagination.generation
-                    earlierMessagesJob?.cancel()
-                    isLoadingEarlierMessages = false
-                    earlierMessagesFailed = false
-                    historyLoadArmed = false
-                    forceScrollToLatest = true
-                }
-                val initialPage = !messagePagination.initialized
-                val page = repository.getMessages(activeToken, conversation.id, messagePagination.newestMessageId)
-                val decrypted = repository.decryptMessages(activeToken, currentUser.id, updated, page.messages)
-                if (!isCurrent()) return@launch
-                val trustedMessages = trustedHistoryMessages(decrypted, conversation)
-                messagePagination.acceptNewerPage(page)
-                if (initialPage) forceScrollToLatest = true
-                appendMessages(trustedMessages)
-                renderConversation()
-                if (page.messages.isNotEmpty()) {
-                    trustedMessages.lastOrNull { it.message.senderId == conversation.peerId }?.let { item ->
-                        repository.markDelivered(activeToken, conversation.id, item.message.id)
+                kotlinx.coroutines.coroutineScope {
+                    // Message ciphertext can travel while metadata and trust checks are in flight.
+                    val requestedAfter = messagePagination.newestMessageId
+                    val pageRequest = async { repository.getMessages(activeToken, conversation.id, requestedAfter) }
+                    val updated = repository.getConversation(activeToken, conversation.id)
+                    if (!isCurrent()) return@coroutineScope
+                    currentConversation = updated
+                    updateConversationInInbox(updated)
+                    val keyCheckWasUnavailable = peerKeyCheckUnavailable
+                    if (identity == null) identity = repository.ensureIdentity(activeToken, currentUser.id)
+                    checkConversationKey(activeToken, conversation)
+                    if (!isCurrent()) return@coroutineScope
+                    if (peerKeyChanged) displayedMessages = trustedHistoryMessages(displayedMessages, conversation).toMutableList()
+                    renderConversation()
+                    var historyReset = false
+                    if (keyCheckWasUnavailable && !peerKeyCheckUnavailable && !peerKeyChanged && messagePagination.initialized) {
+                        if (!showingCachedMessages) displayedMessages.clear()
+                        messagePagination.reset()
+                        historyReset = true
+                        generation = messagePagination.generation
+                        earlierMessagesJob?.cancel()
+                        isLoadingEarlierMessages = false
+                        earlierMessagesFailed = false
+                        historyLoadArmed = false
+                        forceScrollToLatest = true
                     }
-                    displayedMessages.lastOrNull { it.text != null && !it.verificationFailed && !it.untrustedIdentity }?.let {
-                        repository.markRead(activeToken, conversation.id, it.message.id)
-                        val afterRead = repository.getConversation(activeToken, conversation.id)
-                        if (isCurrent()) {
-                            currentConversation = afterRead
-                            updateConversationInInbox(afterRead)
-                            updateUnreadCount()
+                    val initialPage = !messagePagination.initialized
+                    val page = if (historyReset && requestedAfter != null) {
+                        pageRequest.cancel()
+                        repository.getMessages(activeToken, conversation.id)
+                    } else pageRequest.await()
+                    val decrypted = repository.decryptMessages(activeToken, currentUser.id, updated, page.messages)
+                    if (!isCurrent()) return@coroutineScope
+                    val trustedMessages = trustedHistoryMessages(decrypted, conversation)
+                    // A fresh latest page replaces the preview: an offline gap may be longer than one page.
+                    if (initialPage) displayedMessages.clear()
+                    showingCachedMessages = false
+                    messagePagination.acceptNewerPage(page)
+                    if (initialPage && timelineTouchVersion == initialTouchVersion) forceScrollToLatest = true
+                    appendMessages(trustedMessages)
+                    cacheCurrentMessages()
+                    renderConversation()
+                    if (page.messages.isNotEmpty()) {
+                        trustedMessages.lastOrNull { it.message.senderId == conversation.peerId }?.let { item ->
+                            repository.markDelivered(activeToken, conversation.id, item.message.id)
+                        }
+                        displayedMessages.lastOrNull { it.text != null && !it.verificationFailed && !it.untrustedIdentity }?.let {
+                            repository.markRead(activeToken, conversation.id, it.message.id)
+                            val afterRead = repository.getConversation(activeToken, conversation.id)
+                            if (isCurrent()) {
+                                currentConversation = afterRead
+                                updateConversationInInbox(afterRead)
+                                updateUnreadCount()
+                            }
                         }
                     }
+                    if (!isCurrent()) return@coroutineScope
+                    marketplaceEvents = try {
+                        repository.getMarketplaceEvents(activeToken, conversation.id)
+                    } catch (error: ApiException) {
+                        if (error.statusCode != 404) throw error
+                        emptyList()
+                    }
+                    refreshPickupState(activeToken, conversation)
+                    if (!isCurrent()) return@coroutineScope
+                    if (initialPage && timelineTouchVersion == initialTouchVersion) forceScrollToLatest = true
+                    renderConversation()
                 }
-                if (!isCurrent()) return@launch
-                marketplaceEvents = try {
-                    repository.getMarketplaceEvents(activeToken, conversation.id)
-                } catch (error: ApiException) {
-                    if (error.statusCode != 404) throw error
-                    emptyList()
-                }
-                refreshPickupState(activeToken, conversation)
-                if (!isCurrent()) return@launch
-                if (initialPage && timelineTouchVersion == initialTouchVersion) forceScrollToLatest = true
-                renderConversation()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (isCurrent() && displayedMessages.isEmpty()) {
-                    renderStatus(error.localizedMessage ?: "Could not load this conversation.")
+                if (isCurrent()) {
+                    cachedRefreshFailed = true
+                    if (displayedMessages.isEmpty()) renderStatus(error.localizedMessage ?: "Could not load this conversation.")
+                    else renderConversation()
                 }
             }
         }
@@ -1385,24 +1410,36 @@ class ChatScreen(
         peerKeyError = null
         updateActiveConversation()
         renderConversation()
+        cachedMessagesJob = scope.launch {
+            val saved = repository.getCachedMessages(currentUser.id, conversation,
+                safetyPreferences.getString(safetyPreferenceKey(conversation), null)) ?: return@launch
+            if (currentConversation?.id != conversation.id || messagePagination.generation != generation ||
+                messagePagination.initialized || peerKeyChanged || displayedMessages.isNotEmpty()) return@launch
+            displayedMessages = saved.toMutableList()
+            showingCachedMessages = saved.isNotEmpty()
+            forceScrollToLatest = true
+            renderConversation()
+        }
+        // Product details do not delay either cached history or the latest message request.
+        scope.launch {
+            conversation.listingId?.let { listingId ->
+                try {
+                    val listing = repository.getListing(token, listingId)
+                    if (currentConversation?.id != conversation.id || messagePagination.generation != generation) return@launch
+                    listingCache[listingId] = listing
+                    loadThumbnail(listing)
+                    renderConversation()
+                } catch (cancelled: CancellationException) { throw cancelled
+                } catch (_: Exception) {
+                    if (currentConversation?.id == conversation.id && messagePagination.generation == generation)
+                        loadThumbnail(listingId, conversation.listingThumbnail)
+                }
+            }
+        }
         openingConversationJob = scope.launch {
             try {
                 identity = repository.ensureIdentity(token, currentUser.id)
-                conversation.listingId?.let { listingId ->
-                    try {
-                        val listing = repository.getListing(token, listingId)
-                        listingCache[listingId] = listing
-                        loadThumbnail(listing)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // Conversation history remains available if its listing was removed.
-                        loadThumbnail(listingId, conversation.listingThumbnail)
-                    }
-                }
                 if (currentConversation?.id != conversation.id || messagePagination.generation != generation) return@launch
-                checkConversationKey(token, conversation)
-                renderConversation()
                 while (isRefreshing) delay(50)
                 if (currentConversation?.id != conversation.id || messagePagination.generation != generation) return@launch
                 refreshMessages(token)
@@ -1410,8 +1447,9 @@ class ChatScreen(
                 throw cancelled
             } catch (error: Exception) {
                 val message = error.localizedMessage ?: "Could not open this chat."
+                cachedRefreshFailed = true
                 Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
-                renderStatus(message)
+                if (displayedMessages.isEmpty()) renderStatus(message) else renderConversation()
             }
         }
     }
@@ -1516,6 +1554,11 @@ class ChatScreen(
         securityNotice?.apply {
             text = when {
                 peerKeyChanged -> "Security key changed. Tap here to verify the safety number before sending."
+                showingCachedMessages -> when {
+                    !isNetworkConnected() -> "Saved messages \u2022 Offline"
+                    cachedRefreshFailed -> "Saved messages \u2022 Could not refresh. Tap to retry."
+                    else -> "Saved messages \u2022 Updating conversation\u2026"
+                }
                 peerKeyCheckUnavailable && !peerKeysPending -> peerKeyError ?: "Checking chat security."
                 else -> ""
             }
@@ -1656,7 +1699,7 @@ class ChatScreen(
         val enquiry = conversation.listingEnquiries.firstOrNull { it.id == reply.enquiryId && it.listingId == reply.listingId }
             ?: conversation.listingEnquiries.firstOrNull { it.listingId == reply.listingId } ?: return
         val target = timelineRows["item:${enquiry.id}"]?.view ?: return
-        timelineRenderVersion++
+        messagesScroll?.stopFollowingLatest()
         messagesScroll?.smoothScrollTo(0, (target.top - dp(8)).coerceAtLeast(0))
     }
 
@@ -2406,7 +2449,7 @@ class ChatScreen(
         val column = messagesColumn ?: return
         val scroll = messagesScroll
         val wasAtLatest = forceScrollToLatest || scroll == null || scroll.childCount == 0 ||
-            scroll.getChildAt(0).height - scroll.height - scroll.scrollY < dp(80)
+            scroll.getChildAt(0).height - scroll.height + scroll.paddingTop + scroll.paddingBottom - scroll.scrollY < dp(80)
         val conversationId = currentConversation?.id
         if (timelineConversationId != conversationId) {
             timelineConversationId = conversationId
@@ -2700,24 +2743,12 @@ class ChatScreen(
         timelineRows.clear()
         timelineRows.putAll(nextRows)
         if (!changed && !followLatest) return
-        val version = ++timelineRenderVersion
-        val touchVersion = timelineTouchVersion
-        val conversationId = currentConversation?.id
-        scroll.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-            override fun onPreDraw(): Boolean {
-                if (scroll.viewTreeObserver.isAlive) scroll.viewTreeObserver.removeOnPreDrawListener(this)
-                if (version != timelineRenderVersion || touchVersion != timelineTouchVersion ||
-                    currentConversation?.id != conversationId) return true
-                val target = if (followLatest) {
-                    column.height - scroll.height + scroll.paddingTop + scroll.paddingBottom
-                } else {
-                    anchorKey?.let { timelineRows[it]?.view?.top?.minus(anchorOffset) } ?: previousScrollY
-                }
-                scroll.scrollTo(0, target.coerceAtLeast(0))
-                scheduleVisibleAttachmentLoads()
-                return true
-            }
-        })
+        if (followLatest) {
+            scroll.followLatest()
+        } else if (changed) {
+            scroll.preservePosition(anchorKey?.let { timelineRows[it]?.view }, anchorOffset, previousScrollY)
+        }
+        scheduleVisibleAttachmentLoads()
     }
 
     private fun messageTime(value: String): LocalDateTime? = runCatching {
@@ -2747,8 +2778,10 @@ class ChatScreen(
     private fun scheduleVisibleAttachmentLoads() {
         val scroll = messagesScroll ?: return
         val column = messagesColumn ?: return
-        if (currentConversation == null) return
-        scroll.post {
+        if (currentConversation == null || attachmentLoadsScheduled) return
+        attachmentLoadsScheduled = true
+        scroll.postOnAnimation {
+            attachmentLoadsScheduled = false
             val top = scroll.scrollY - dp(280)
             val bottom = scroll.scrollY + scroll.height + dp(280)
             for (index in 0 until column.childCount) {
@@ -2798,8 +2831,6 @@ class ChatScreen(
         while (imageBitmapCache.size >= MAX_CACHED_CHAT_IMAGES && !imageBitmapCache.containsKey(id)) {
             val eldest = imageBitmapCache.entries.firstOrNull() ?: break
             imageBitmapCache.remove(eldest.key)
-            val usedByPending = pendingMessages.values.flatten().any { pending -> pending.images.any { it.id == eldest.key } }
-            if (!usedByPending && !eldest.value.isRecycled) eldest.value.recycle()
         }
         imageBitmapCache[id] = bitmap
     }
@@ -3583,6 +3614,7 @@ class ChatScreen(
                 if (currentConversation?.containsHistory(conversation.id) == true) {
                     val decrypted = DecryptedChatMessage(sent, pending.text, attachmentIds = attachmentIds, productReply = pending.productReply)
                     appendMessages(listOf(decrypted))
+                    cacheCurrentMessages()
                     latestPreviews[conversation.id] = decrypted
                     renderMessageBubbles()
                 }
@@ -3637,6 +3669,10 @@ class ChatScreen(
     }
 
     private fun resetMessageHistory() {
+        cachedMessagesJob?.cancel()
+        cachedMessagesJob = null
+        showingCachedMessages = false
+        cachedRefreshFailed = false
         messagePagination.reset()
         messageRefreshJob?.cancel()
         messageRefreshJob = null
@@ -3646,7 +3682,22 @@ class ChatScreen(
         isLoadingEarlierMessages = false
         earlierMessagesFailed = false
         historyLoadArmed = false
+        messagesScroll?.stopFollowingLatest()
         forceScrollToLatest = true
+    }
+
+    private fun cacheCurrentMessages() {
+        val conversation = currentConversation ?: return
+        val version = identity?.keyVersion ?: return
+        val number = activeSafetyNumber ?: return
+        if (showingCachedMessages || !messagePagination.initialized || peerKeyChanged || peerKeyCheckUnavailable) return
+        val snapshot = displayedMessages.toList()
+        scope.launch {
+            try {
+                repository.cacheMessages(currentUser.id, conversation, version, number, snapshot)
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (_: Exception) { /* A preview cache failure must not interrupt messaging. */ }
+        }
     }
 
     private fun trustedHistoryMessages(
@@ -3657,6 +3708,13 @@ class ChatScreen(
         }
     } else messages
 
+    private fun updateEarlierMessagesIndicator() {
+        (timelineRows["earlier"]?.view as? TextView)?.apply {
+            text = if (isLoadingEarlierMessages) "Loading earlier messages\u2026" else "Load earlier messages"
+            isEnabled = !isLoadingEarlierMessages
+        }
+    }
+
     private fun loadEarlierMessages() {
         val conversation = currentConversation ?: return
         if (!messagePagination.initialized || !messagePagination.hasEarlier || isLoadingEarlierMessages) return
@@ -3664,14 +3722,17 @@ class ChatScreen(
         val token = accessToken ?: return
         val generation = messagePagination.generation
         fun isCurrent() = currentConversation?.id == conversation.id && messagePagination.generation == generation
-        historyLoadArmed = false
         isLoadingEarlierMessages = true
         earlierMessagesFailed = false
-        renderMessageBubbles(preserveScrollPosition = true)
+        updateEarlierMessagesIndicator()
         earlierMessagesJob = scope.launch {
             try {
                 val page = repository.getMessages(token, conversation.id, beforeMessageId = first)
                 val decrypted = repository.decryptMessages(token, currentUser.id, conversation, page.messages)
+                // Fetch ahead, then insert between gestures rather than moving a running fling's content.
+                while (isCurrent() && android.os.SystemClock.uptimeMillis() - lastTimelineScrollAt < 100L) {
+                    delay(32)
+                }
                 if (!isCurrent()) return@launch
                 messagePagination.acceptEarlierPage(page)
                 displayedMessages = (trustedHistoryMessages(decrypted, conversation) + displayedMessages)
@@ -3985,7 +4046,7 @@ class ChatScreen(
         const val MAX_MESSAGE_CHARS = 4_000
         const val MAX_ATTACHMENTS_PER_MESSAGE = 6
         const val MAX_IMAGE_BYTES = 2_000_000
-        const val MAX_CACHED_CHAT_IMAGES = 4
+        const val MAX_CACHED_CHAT_IMAGES = 12
         const val POLL_INTERVAL_MS = 5_000L
         const val PRESENCE_HEARTBEAT_MS = 25_000L
         const val SAFETY_PREFERENCES = "herebuy_chat_safety_numbers"
