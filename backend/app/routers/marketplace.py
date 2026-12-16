@@ -536,6 +536,8 @@ def accept_offer(offer_id: str, conversation_id: str, payload: MarketplaceAction
     )
     db.add(reservation)
     db.flush()
+    from app.transactions import ensure_transaction
+    ensure_transaction(db, reservation)
     db.add(ChatMarketplaceEvent(conversation_id=conversation_id, event_type="RESERVATION",
                                 reservation_id=reservation.id, created_at=now))
     conversation.updated_at = now
@@ -575,6 +577,13 @@ def cancel_reservation(reservation_id: str, conversation_id: str, payload: Marke
     reservation = db.get(ProductReservation, reservation_id)
     if reservation is None or reservation.conversation_id != conversation.id:
         raise HTTPException(status_code=404, detail="Reservation not found")
+    from app.models import PurchaseTransaction
+    from app.routers.transactions import change, TransactionAction
+    transaction = db.scalar(select(PurchaseTransaction).where(PurchaseTransaction.reservation_id == reservation.id))
+    if transaction:
+        change(transaction.id, "cancel", TransactionAction(idempotency_key=payload.idempotency_key), user, db)
+        db.refresh(reservation)
+        return _reservation_public(reservation)
     key = _canonical_key(payload.idempotency_key)
     _expire_before_request(db, conversation.id, reservation.listing_id)
     _lock_conversation(db, conversation.id, user)

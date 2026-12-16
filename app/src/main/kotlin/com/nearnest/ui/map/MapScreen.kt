@@ -70,6 +70,10 @@ class MapScreen(private val activity: Activity) {
     private val listingMarkers = mutableMapOf<Marker, NearbyListing>()
     private lateinit var mapRoot: FrameLayout
     private var listingCard: View? = null
+    private var selectedListing: NearbyListing? = null
+    private var detailsListingId: String? = null
+    private var detailsAvailability: TextView? = null
+    private var detailsEnquire: Button? = null
     private val listingFormat = Locale.forLanguageTag("en-IN")
     var onMapBearingChanged: ((Float) -> Unit)? = null
     var onStartChatWithSeller: ((sellerId: String, listingId: String) -> Unit)? = null
@@ -285,6 +289,20 @@ class MapScreen(private val activity: Activity) {
                 val activeMap = map ?: return@launch
                 listingMarkers.keys.forEach(activeMap::removeMarker)
                 listingMarkers.clear()
+                selectedListing?.let { previous ->
+                    val latest = listings.firstOrNull { it.id == previous.id }
+                    if (latest == null) dismissListingCard()
+                    else if (latest != previous) showListingCard(latest, LatLng(latest.latitude, latest.longitude))
+                }
+                detailsListingId?.let { id ->
+                    val latest = listings.firstOrNull { it.id == id }
+                    detailsAvailability?.text = when {
+                        latest == null -> "Currently unavailable"
+                        latest.status == "reserved" -> "Fully reserved"
+                        else -> "${MarketplaceMoney.formatQuantity(latest.availableQuantity, latest.quantityUnit)} available"
+                    }
+                    detailsEnquire?.isEnabled = latest != null
+                }
                 listings.forEach { listing ->
                     val marker = activeMap.addMarker(
                         MarkerOptions().position(LatLng(listing.latitude, listing.longitude))
@@ -303,10 +321,12 @@ class MapScreen(private val activity: Activity) {
     private fun dismissListingCard() {
         listingCard?.let(mapRoot::removeView)
         listingCard = null
+        selectedListing = null
     }
 
     private fun showListingCard(listing: NearbyListing, position: LatLng) {
         dismissListingCard()
+        selectedListing = listing
         val price = MarketplaceMoney.formatMinor(
             listing.effectivePriceMinorUnits, listing.currencyCode, listing.currencyExponent, listingFormat
         ) + "/${listing.quantityUnit}"
@@ -408,6 +428,8 @@ class MapScreen(private val activity: Activity) {
             "unavailable" -> "Currently unavailable"
             else -> "${MarketplaceMoney.formatQuantity(listing.availableQuantity, listing.quantityUnit)} available"
         }, 14f, Color.rgb(75, 97, 81), bold = true)
+        detailsListingId = listing.id
+        detailsAvailability = content.getChildAt(content.childCount - 1) as? TextView
         addText(listOf(listing.category, distance, listing.pickupArea)
             .filter { it.isNotBlank() }.joinToString(" · "), 14f, Color.rgb(75, 97, 81))
         addText(listing.description.ifBlank { "No description provided." }, 16f, Color.rgb(35, 55, 45))
@@ -429,6 +451,7 @@ class MapScreen(private val activity: Activity) {
             .setPositiveButton("Enquire", null)
             .create()
         dialog.show()
+        detailsEnquire = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
             isEnabled = true
             contentDescription = "Enquire with seller"
@@ -466,7 +489,10 @@ class MapScreen(private val activity: Activity) {
                 }
             }
         }
-        dialog.setOnDismissListener { photoJob.cancel() }
+        dialog.setOnDismissListener {
+            photoJob.cancel()
+            detailsListingId = null; detailsAvailability = null; detailsEnquire = null
+        }
     }
 
     /** Returns the current map center as a pickup coordinate when available. */
@@ -520,7 +546,7 @@ class MapScreen(private val activity: Activity) {
     /** Forwards Android start lifecycle to owned map views. */
     fun onStart() = mapView.onStart()
     /** Resumes owned map views and location updates. */
-    fun onResume() = mapView.onResume()
+    fun onResume() { mapView.onResume(); loadListingsInViewport() }
     /** Pauses owned map views and location updates. */
     fun onPause() = mapView.onPause()
     /** Stops owned map views and location updates. */

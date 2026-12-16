@@ -70,6 +70,7 @@ class Listing(Base):
     currency_code: Mapped[str] = mapped_column(String(3), default="INR", nullable=False)
     currency_exponent: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     inventory_quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), default=Decimal("1.000"), nullable=False)
+    sold_quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), default=Decimal("0.000"), nullable=False)
     reserved_quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), default=Decimal("0.000"), nullable=False)
     quantity_unit: Mapped[str] = mapped_column(String(16), default="piece", nullable=False)
     inventory_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -267,13 +268,15 @@ class ProductReservation(Base):
     """A temporary hold against listing inventory; cancellation/expiry releases it."""
     __tablename__ = "product_reservations"
     __table_args__ = (
+        Index("ix_reservations_buyer_created", "buyer_id", "created_at"),
+        Index("ix_reservations_seller_created", "seller_id", "created_at"),
         Index("ix_product_reservations_listing_status_expiry", "listing_id", "status", "expires_at"),
         Index("ix_product_reservations_conversation_created", "conversation_id", "created_at"),
         Index("uq_chat_active_reservation_product", "conversation_id", "listing_id", unique=True,
               sqlite_where=text("status = 'ACTIVE'"), postgresql_where=text("status = 'ACTIVE'")),
         UniqueConstraint("offer_id", name="uq_product_reservation_offer"),
         CheckConstraint("quantity > 0", name="ck_product_reservation_positive_quantity"),
-        CheckConstraint("status IN ('ACTIVE','CANCELLED','EXPIRED')", name="ck_product_reservation_status"),
+        CheckConstraint("status IN ('ACTIVE','FULFILLED','CANCELLED','EXPIRED')", name="ck_product_reservation_status"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -415,3 +418,59 @@ class PickupReminder(Base):
     minutes_before: Mapped[int] = mapped_column(Integer, nullable=False)
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PurchaseTransaction(Base):
+    """Agreed values live on the immutable reservation; only lifecycle lives here."""
+    __tablename__ = "purchase_transactions"
+    __table_args__ = (
+        CheckConstraint("status IN ('ACTIVE','AWAITING_CONFIRMATION','COMPLETED','CANCELLED','EXPIRED','DISPUTED')", name="ck_transaction_status"),
+        Index("ix_transactions_created", "created_at", "id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    reservation_id: Mapped[str] = mapped_column(ForeignKey("product_reservations.id", ondelete="RESTRICT"), unique=True, nullable=False)
+    product_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="ACTIVE", nullable=False)
+    buyer_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    seller_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancellation_reason: Mapped[str | None] = mapped_column(String(80))
+
+
+class TransactionAudit(Base):
+    __tablename__ = "transaction_audits"
+    __table_args__ = (UniqueConstraint("transaction_id", "actor_id", "idempotency_key", name="uq_transaction_action"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    transaction_id: Mapped[str] = mapped_column(ForeignKey("purchase_transactions.id", ondelete="RESTRICT"), index=True)
+    actor_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    idempotency_key: Mapped[str | None] = mapped_column(String(36))
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    detail: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class TransactionIssue(Base):
+    __tablename__ = "transaction_issues"
+    __table_args__ = (Index("uq_active_transaction_issue", "transaction_id", unique=True,
+        sqlite_where=text("resolved_at IS NULL"), postgresql_where=text("resolved_at IS NULL")),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    transaction_id: Mapped[str] = mapped_column(ForeignKey("purchase_transactions.id", ondelete="RESTRICT"), index=True)
+    reporter_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    encrypted_description: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class InventoryRestock(Base):
+    __tablename__ = "inventory_restocks"
+    __table_args__ = (UniqueConstraint("seller_id", "idempotency_key", name="uq_inventory_restock_action"),
+                      CheckConstraint("quantity > 0", name="ck_inventory_restock_positive"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    listing_id: Mapped[str] = mapped_column(ForeignKey("listings.id", ondelete="RESTRICT"), nullable=False)
+    seller_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(36), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

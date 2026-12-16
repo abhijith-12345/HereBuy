@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import logging
 
-from sqlalchemy import select, update
+from sqlalchemy import select, update, or_
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
@@ -43,15 +43,31 @@ def expire_due_marketplace_records(
         if result.rowcount == 1:
             changes.append((offer.conversation_id, "OFFER_EXPIRED", offer.id))
 
+    from app.models import PurchaseTransaction
+    from app.transactions import REVIEW_TIMEOUT_HOURS
+    cutoff = now - timedelta(hours=REVIEW_TIMEOUT_HOURS)
+    overdue_confirmation = select(PurchaseTransaction.reservation_id).where(
+        PurchaseTransaction.status == "AWAITING_CONFIRMATION",
+        or_(PurchaseTransaction.buyer_confirmed_at <= cutoff, PurchaseTransaction.seller_confirmed_at <= cutoff),
+    )
     reservations_query = select(ProductReservation).where(
         ProductReservation.status == "ACTIVE",
-        ProductReservation.expires_at <= now,
+        or_(ProductReservation.expires_at <= now, ProductReservation.id.in_(overdue_confirmation)),
     )
     if conversation_id:
         reservations_query = reservations_query.where(ProductReservation.conversation_id == conversation_id)
     if listing_id:
         reservations_query = reservations_query.where(ProductReservation.listing_id == listing_id)
     for reservation in db.scalars(reservations_query).all():
+        from app.transactions import expire_transaction
+        handled = expire_transaction(db, reservation, now)
+        if handled is not None:
+            db.flush()
+            if handled:
+                from app.models import PurchaseTransaction
+                transaction = db.scalar(select(PurchaseTransaction).where(PurchaseTransaction.reservation_id == reservation.id))
+                changes.append((reservation.conversation_id, "TRANSACTION_" + handled, transaction.id))
+            continue
         result = db.execute(update(ProductReservation).where(
             ProductReservation.id == reservation.id,
             ProductReservation.status == "ACTIVE",

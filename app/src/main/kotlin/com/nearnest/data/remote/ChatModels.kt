@@ -108,7 +108,10 @@ data class ChatMessage(
 )
 
 @Serializable
-data class ChatMessagesResponse(val messages: List<ChatMessage>)
+data class ChatMessagesResponse(
+    val messages: List<ChatMessage>,
+    @SerialName("has_more") val hasMore: Boolean = false
+)
 
 data class DecryptedChatMessage(
     val message: ChatMessage,

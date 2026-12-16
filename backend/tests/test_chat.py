@@ -2,7 +2,7 @@
 
 import base64
 import hashlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import unittest
@@ -473,6 +473,92 @@ class ChatApiTests(unittest.TestCase):
         newer = self.client.get(f"{self.url}/messages?after={older[-1]['id']}", headers=self.headers[0]).json()["messages"]
         self.assertEqual([message["id"] for message in newer], [message["id"] for message in newest])
         self.assertEqual(self.client.get(f"{self.url}/messages?after={older[0]['id']}&before={newest[0]['id']}", headers=self.headers[0]).status_code, 422)
+
+    def seed_paged_history(self, count, conversation_ids=None):
+        ids = []
+        conversations = conversation_ids or [self.conversation]
+        for index in range(count):
+            message_id = str(uuid.UUID(int=index + 1))
+            ids.append(message_id)
+            self.db.add(ChatMessage(id=message_id, conversation_id=conversations[index % len(conversations)],
+                sender_id=self.users[0].id, recipient_id=self.users[1].id, sender_key_version=1,
+                recipient_key_version=1, ciphertext_for_sender="opaque", ciphertext_for_recipient="opaque",
+                signature="opaque", created_at=datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=index // 3)))
+        self.db.commit()
+        return ids
+
+    def test_latest_page_and_scrolling_back_cover_history_once(self):
+        ids = self.seed_paged_history(95)
+        page = self.client.get(f"{self.url}/messages?limit=30", headers=self.headers[0]).json()
+        self.assertEqual([m["id"] for m in page["messages"]], ids[-30:])
+        self.assertTrue(page["has_more"])
+        collected = [m["id"] for m in page["messages"]]
+        sizes = [len(collected)]
+        while page["has_more"]:
+            page = self.client.get(f"{self.url}/messages", headers=self.headers[0],
+                params={"limit": 30, "before": collected[0]}).json()
+            older = [m["id"] for m in page["messages"]]
+            self.assertFalse(set(older) & set(collected))
+            collected = older + collected
+            sizes.append(len(older))
+        self.assertEqual(sizes, [30, 30, 30, 5])
+        self.assertEqual(collected, ids)
+        empty = self.client.get(f"{self.url}/messages?limit=30&before={ids[0]}", headers=self.headers[0]).json()
+        self.assertEqual(empty, {"messages": [], "has_more": False})
+        reopened = self.client.get(f"{self.url}/messages?limit=30", headers=self.headers[0]).json()
+        self.assertEqual([m["id"] for m in reopened["messages"]], ids[-30:])
+
+    def test_paging_new_messages_does_not_skip_a_burst(self):
+        ids = self.seed_paged_history(71)
+        cursor = ids[0]
+        collected = []
+        for expected_size, more in [(30, True), (30, True), (10, False)]:
+            page = self.client.get(f"{self.url}/messages", headers=self.headers[1],
+                params={"limit": 30, "after": cursor}).json()
+            self.assertEqual(len(page["messages"]), expected_size)
+            self.assertEqual(page["has_more"], more)
+            collected.extend(m["id"] for m in page["messages"])
+            cursor = collected[-1]
+        self.assertEqual(collected, ids[1:])
+
+    def test_exact_page_and_empty_chat_report_no_more_history(self):
+        empty = self.client.get(f"{self.url}/messages?limit=30", headers=self.headers[0]).json()
+        self.assertEqual(empty, {"messages": [], "has_more": False})
+        ids = self.seed_paged_history(60)
+        latest = self.client.get(f"{self.url}/messages?limit=30", headers=self.headers[0]).json()
+        self.assertTrue(latest["has_more"])
+        oldest = self.client.get(f"{self.url}/messages?limit=30&before={ids[30]}", headers=self.headers[0]).json()
+        self.assertEqual([m["id"] for m in oldest["messages"]], ids[:30])
+        self.assertFalse(oldest["has_more"])
+
+    def test_small_pages_merge_legacy_threads_in_order(self):
+        legacy = ChatConversation(conversation_key="pagination-legacy", participant_a_id=self.users[0].id,
+            participant_b_id=self.users[1].id, buyer_id=self.users[0].id, seller_id=self.users[1].id)
+        self.db.add(legacy)
+        self.db.commit()
+        ids = self.seed_paged_history(60, [self.conversation, legacy.id])
+        latest = self.client.get(f"{self.url}/messages?limit=30", headers=self.headers[0]).json()
+        older = self.client.get(f"{PREFIX}/conversations/{legacy.id}/messages?limit=30&before={ids[30]}",
+            headers=self.headers[1]).json()
+        self.assertEqual([m["id"] for m in older["messages"] + latest["messages"]], ids)
+        self.assertFalse(older["has_more"])
+
+    def test_pagination_validates_page_size_and_cursor_membership(self):
+        for limit in (0, -1, 101):
+            with self.subTest(limit=limit):
+                self.assertEqual(self.client.get(f"{self.url}/messages?limit={limit}", headers=self.headers[0]).status_code, 422)
+        ids = self.seed_paged_history(2)
+        self.assertEqual(len(self.client.get(f"{self.url}/messages?limit=1", headers=self.headers[0]).json()["messages"]), 1)
+        self.assertEqual(self.client.get(f"{self.url}/messages?limit=30", headers=self.headers[2]).status_code, 404)
+        for direction in ("before", "after"):
+            self.assertEqual(self.client.get(f"{self.url}/messages?limit=30&{direction}={uuid.uuid4()}",
+                headers=self.headers[0]).status_code, 422)
+        other = ChatConversation(conversation_key="pagination-other", participant_a_id=self.users[0].id,
+            participant_b_id=self.users[2].id)
+        self.db.add(other)
+        self.db.commit()
+        self.assertEqual(self.client.get(f"{PREFIX}/conversations/{other.id}/messages?before={ids[0]}",
+            headers=self.headers[0]).status_code, 422)
 
     def test_reports_store_category_without_decrypted_content(self):
         response = self.client.post(f"{self.url}/report", headers=self.headers[0], json={"reason": "fraud"})

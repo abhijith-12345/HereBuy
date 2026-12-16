@@ -122,7 +122,15 @@ def notify_marketplace_event(db: Session, conversation_id: str, event_type: str,
     )).all()
     title = "Marketplace update"
     body = "There is an update to an offer or reservation in your chat."
-    if event_type.startswith("PICKUP_REMINDER"):
+    if event_type.startswith("TRANSACTION_"):
+        title = "Transaction update"
+        body = {"TRANSACTION_ISSUE_REPORTED": "A transaction issue was reported in your chat.",
+                "TRANSACTION_DISPUTE_RESOLVED": "A transaction review was resolved. Open your chat for details.",
+                "TRANSACTION_AWAITING_CONFIRMATION": "A participant confirmed handover. Please review your chat.",
+                "TRANSACTION_COMPLETED": "Both participants confirmed product handover.",
+                "TRANSACTION_CANCELLED": "A transaction was cancelled.",
+                "TRANSACTION_DISPUTED": "A transaction needs review."}.get(event_type, "There is a transaction update in your chat.")
+    elif event_type.startswith("PICKUP_REMINDER"):
         title, body = "Pickup reminder", "You have an upcoming pickup in your chat."
     elif event_type.startswith("PICKUP_LOCATION"):
         title, body = "Pickup location update", "A pickup location was shared or changed in your chat."

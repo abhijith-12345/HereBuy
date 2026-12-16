@@ -1,19 +1,20 @@
 """Implements authenticated listing creation, discovery, retrieval, update, and deletion routes."""
 
 import math
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, or_, select, update, func
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models import ChatMarketplaceOffer, Listing, PushDevice, User
+from app.models import ChatMarketplaceOffer, Listing, PushDevice, User, InventoryRestock
 from app.inventory import listing_public, parse_quantity, price_to_minor_units
 from app.push_notifications import notify_nearby_users
-from app.schemas import ListingAlertsResponse, ListingCreate, ListingPublic, ListingUpdate, NearbyListing, ReservationPrivatePickupPoint
+from app.schemas import ChatRequest, QuantityText, ListingAlertsResponse, ListingCreate, ListingPublic, ListingUpdate, NearbyListing, ReservationPrivatePickupPoint
 
 
 router = APIRouter(prefix="/listings", tags=["listings"])
@@ -44,7 +45,7 @@ def get_nearby_listings(
     # Prototype implementation. Use PostGIS for indexed radius searches at scale.
     """Returns available listings within the requested radius."""
     candidates = db.scalars(
-        select(Listing).where(Listing.status == "available").order_by(Listing.created_at.desc())
+        select(Listing).where(Listing.status == "available", Listing.inventory_quantity > 0).order_by(Listing.created_at.desc())
     ).all()
     nearby: list[NearbyListing] = []
     for listing in candidates:
@@ -89,6 +90,7 @@ def get_listings_in_viewport(
         )
     candidates = db.scalars(select(Listing).where(
         Listing.status == "available",
+        Listing.inventory_quantity > 0,
         Listing.latitude >= south - latitude_margin,
         Listing.latitude <= north + latitude_margin,
         longitude_filter,
@@ -245,6 +247,8 @@ def update_listing(
     if "quantity_unit" in changes and new_unit != listing.quantity_unit and Decimal(listing.reserved_quantity or 0) > 0:
         raise HTTPException(status_code=409, detail="Quantity unit cannot change while a reservation is active")
     if "quantity_unit" in changes and new_unit != listing.quantity_unit:
+        if Decimal(listing.sold_quantity or 0) > 0:
+            raise HTTPException(409, "Create a new listing to change units after sales")
         pending_offer = db.scalar(select(ChatMarketplaceOffer.id).where(
             ChatMarketplaceOffer.listing_id == listing_id,
             ChatMarketplaceOffer.status == "PENDING",
@@ -265,11 +269,12 @@ def update_listing(
     )
     if quantity_changed:
         values.update(inventory_quantity=new_quantity, quantity_unit=new_unit)
-    conditions = [Listing.id == listing_id, Listing.seller_id == user.id]
+    conditions = [Listing.id == listing_id, Listing.seller_id == user.id, Listing.inventory_version == listing.inventory_version]
     if quantity_changed:
         conditions.append(Listing.reserved_quantity <= new_quantity)
     if "quantity_unit" in changes and new_unit != listing.quantity_unit:
         conditions.append(Listing.reserved_quantity == 0)
+        conditions.append(Listing.sold_quantity == 0)
     if changes.get("status") == "sold":
         conditions.append(Listing.reserved_quantity == 0)
     result = db.execute(update(Listing).where(*conditions).values(**values, inventory_version=Listing.inventory_version + 1))
@@ -293,6 +298,17 @@ def delete_listing(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Listing not found")
     if listing.seller_id != user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the seller can delete this listing")
+    from app.models import ProductReservation, InventoryRestock
+    if (db.scalar(select(ProductReservation.id).where(ProductReservation.listing_id == listing_id).limit(1)) or
+            db.scalar(select(InventoryRestock.id).where(InventoryRestock.listing_id == listing_id).limit(1))):
+        if Decimal(listing.reserved_quantity or 0) > 0:
+            raise HTTPException(409, "Resolve active reservations before removing this listing")
+        hidden = db.execute(update(Listing).where(Listing.id == listing_id, Listing.reserved_quantity == 0)
+            .values(status="sold", inventory_version=Listing.inventory_version + 1))
+        if hidden.rowcount != 1:
+            raise HTTPException(409, "Inventory changed; refresh before removing this listing")
+        db.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
     result = db.execute(
         Listing.__table__.delete().where(
             Listing.id == listing_id,
@@ -305,3 +321,44 @@ def delete_listing(
         raise HTTPException(status_code=409, detail="Cancel active reservations before deleting this listing")
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+
+class RestockRequest(ChatRequest):
+    idempotency_key: str
+    quantity: QuantityText
+
+@router.post("/{listing_id}/restock", response_model=ListingPublic)
+def restock_listing(listing_id: str, payload: RestockRequest, user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)) -> ListingPublic:
+    try:
+        key = str(uuid.UUID(payload.idempotency_key))
+    except ValueError:
+        raise HTTPException(422, "Idempotency key must be a UUID") from None
+    locked = db.execute(update(Listing).where(Listing.id == listing_id, Listing.seller_id == user.id)
+        .values(inventory_version=Listing.inventory_version).execution_options(synchronize_session=False))
+    if locked.rowcount != 1:
+        raise HTTPException(404, "Listing not found")
+    db.expire_all()
+    listing = db.get(Listing, listing_id)
+    quantity = parse_quantity(payload.quantity, listing.quantity_unit)
+    previous = db.scalar(select(InventoryRestock).where(InventoryRestock.seller_id == user.id,
+                                                       InventoryRestock.idempotency_key == key))
+    if previous:
+        if previous.listing_id != listing_id or previous.quantity != quantity:
+            raise HTTPException(409, "Idempotency key was already used for another restock")
+        return listing_public(listing, private=True)
+    recent = db.scalar(select(func.count()).select_from(InventoryRestock).where(InventoryRestock.seller_id == user.id,
+        InventoryRestock.created_at >= datetime.now(timezone.utc) - timedelta(minutes=1))) or 0
+    if recent >= 20:
+        raise HTTPException(429, "Too many inventory changes", headers={"Retry-After": "60"})
+    if listing.inventory_quantity + quantity > Decimal("100000000000000"):
+        raise HTTPException(422, "Inventory exceeds the supported quantity")
+    listing.inventory_quantity += quantity
+    listing.inventory_version += 1
+    listing.status = "available"
+    listing.updated_at = datetime.now(timezone.utc)
+    db.add(InventoryRestock(listing_id=listing.id, seller_id=user.id, quantity=quantity, idempotency_key=key))
+    db.commit()
+    db.refresh(listing)
+    return listing_public(listing, private=True)

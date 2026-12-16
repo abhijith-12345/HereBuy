@@ -4,6 +4,10 @@
 package com.nearnest.ui.home
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.widget.EditText
+import android.widget.Toast
+import android.text.InputType
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -191,7 +195,7 @@ class MyListingsScreen(
                 setPadding(0, dp(7), 0, 0)
             })
             card.addView(TextView(activity).apply {
-                text = "${MarketplaceMoney.formatQuantity(listing.availableQuantity, listing.quantityUnit)} available of ${MarketplaceMoney.formatQuantity(listing.inventoryQuantity, listing.quantityUnit)}"
+                text = "${MarketplaceMoney.formatQuantity(listing.availableQuantity, listing.quantityUnit)} available · ${listing.reservedQuantity} reserved · ${listing.soldQuantity} sold"
                 textSize = 13f
                 setTextColor(Color.rgb(83, 101, 117))
                 setPadding(0, dp(4), 0, 0)
@@ -208,8 +212,47 @@ class MyListingsScreen(
                 setTextColor(Color.rgb(108, 122, 135))
                 setPadding(0, dp(6), 0, 0)
             })
+            card.addView(Button(activity).apply {
+                text = "Restock"; isAllCaps = false
+                setOnClickListener { showRestock(listing) }
+            })
             content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         }
+    }
+
+    private fun showRestock(listing: ListingItem) {
+        val input = EditText(activity).apply { hint = "Quantity to add (${listing.quantityUnit})"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }
+        val prefs = activity.getSharedPreferences("inventory-restock", Activity.MODE_PRIVATE)
+        val pendingKey = "${listing.sellerId}:${listing.id}"
+        val saved = prefs.getString(pendingKey, null)?.split('|')
+        if (saved?.size == 2) input.setText(saved[1])
+        val dialog = AlertDialog.Builder(activity).setTitle("Restock ${listing.title}")
+            .setView(input).setNegativeButton("Close", null).setPositiveButton("Add stock", null).create()
+        dialog.setOnShowListener {
+            val submit = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            submit.setOnClickListener {
+                val quantity = runCatching { MarketplaceMoney.parseQuantity(input.text.toString(), listing.quantityUnit).toPlainString() }.getOrNull()
+                if (quantity == null) { input.error = "Enter a valid quantity"; return@setOnClickListener }
+                val stored = prefs.getString(pendingKey, null)?.split('|')
+                if (stored?.size == 2 && stored[1] != quantity) { input.error = "Retry the pending quantity first: ${stored[1]}"; return@setOnClickListener }
+                val key = stored?.firstOrNull() ?: java.util.UUID.randomUUID().toString()
+                prefs.edit().putString(pendingKey, "$key|$quantity").commit()
+                val token = AuthRepository(activity).getAccessToken() ?: return@setOnClickListener
+                submit.isEnabled = false; input.isEnabled = false
+                scope.launch {
+                    try {
+                        repository.restock(token, listing.id, quantity, key)
+                        prefs.edit().remove(pendingKey).apply()
+                        dialog.dismiss(); refresh()
+                    } catch (error: Exception) {
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        if (error is com.nearnest.data.remote.ApiException && error.statusCode in setOf(403, 404, 409, 422)) prefs.edit().remove(pendingKey).apply()
+                        Toast.makeText(activity, error.localizedMessage ?: "Restock failed. Retry the same quantity.", Toast.LENGTH_LONG).show()
+                    } finally { submit.isEnabled = true; input.isEnabled = true }
+                }
+            }
+        }
+        dialog.show()
     }
 
     /** Converts a density-independent pixel value to screen pixels. */

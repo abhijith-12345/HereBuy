@@ -14,8 +14,8 @@ from sqlalchemy import text
 from starlette.responses import JSONResponse, Response
 
 from app.config import API_PREFIX, validate_settings
-from app.database import Base, engine, migrate_chat_schema, migrate_marketplace_schema, migrate_pickup_schema, prepare_development_schema
-from app.routers import auth, chat, listings, marketplace, notifications, pickups
+from app.database import Base, engine, migrate_chat_schema, migrate_marketplace_schema, migrate_pickup_schema, prepare_development_schema, migrate_transaction_schema
+from app.routers import auth, chat, listings, marketplace, notifications, pickups, transactions
 from app import models  # noqa: F401 - registers SQLAlchemy models on Base
 from app.marketplace import sweep_due_marketplace_state
 from app.routers.pickups import sweep_expired_pickup_proposals, sweep_pickup_reminders
@@ -50,6 +50,7 @@ async def lifespan(_: FastAPI):
     migrate_chat_schema()
     migrate_marketplace_schema()
     migrate_pickup_schema()
+    migrate_transaction_schema()
     await asyncio.to_thread(sweep_due_marketplace_state)
     await asyncio.to_thread(sweep_expired_pickup_proposals)
     await asyncio.to_thread(sweep_pickup_reminders)
@@ -76,6 +77,7 @@ app.include_router(notifications.router, prefix=API_PREFIX)
 app.include_router(chat.router, prefix=API_PREFIX)
 app.include_router(marketplace.router, prefix=API_PREFIX)
 app.include_router(pickups.router, prefix=API_PREFIX)
+app.include_router(transactions.router, prefix=API_PREFIX)
 
 
 @app.exception_handler(RequestValidationError)

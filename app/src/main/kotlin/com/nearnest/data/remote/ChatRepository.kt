@@ -20,6 +20,8 @@ import java.util.UUID
 
 /** Chat API plus client-side encryption, signing, and decryption. */
 class ChatRepository(context: Context) {
+    var inventoryRevision: String? = null
+        private set
     class RecipientKeysUnavailableException : Exception("Waiting for secure delivery")
     private val crypto = ChatCryptoManager(context.applicationContext)
     private val identityMutex = Mutex()
@@ -89,6 +91,7 @@ class ChatRepository(context: Context) {
             bearerAuth(accessToken)
         }
         response.requireSuccess()
+        inventoryRevision = response.headers["X-Marketplace-Revision"]
         return response.body()
     }
 
@@ -457,16 +460,22 @@ class ChatRepository(context: Context) {
         accessToken: String,
         conversationId: String,
         afterMessageId: String? = null,
-        beforeMessageId: String? = null
-    ): List<ChatMessage> {
-        val cursor = afterMessageId?.let { "?after=$it" } ?: beforeMessageId?.let { "?before=$it" }.orEmpty()
+        beforeMessageId: String? = null,
+        limit: Int = ChatMessagePagination.PAGE_SIZE
+    ): ChatMessagesResponse {
+        require(afterMessageId == null || beforeMessageId == null) { "Use one message cursor" }
         val response = ApiClientProvider.client.get(
-            "${ApiClientProvider.baseUrl}/chat/conversations/$conversationId/messages$cursor"
+            "${ApiClientProvider.baseUrl}/chat/conversations/$conversationId/messages"
         ) {
             bearerAuth(accessToken)
+            url {
+                parameters.append("limit", limit.toString())
+                afterMessageId?.let { parameters.append("after", it) }
+                beforeMessageId?.let { parameters.append("before", it) }
+            }
         }
         response.requireSuccess()
-        return response.body<ChatMessagesResponse>().messages
+        return response.body()
     }
 
     suspend fun prepareText(

@@ -114,6 +114,8 @@ class ListingPublic(BaseModel):
     currency_code: str = "INR"
     currency_exponent: int = 2
     inventory_quantity: str = "1"
+    sold_quantity: str = "0"
+    availability: str = "available"
     reserved_quantity: str = "0"
     available_quantity: str = "1"
     quantity_unit: str = "piece"
@@ -257,8 +259,9 @@ class ChatMessagePublic(BaseModel):
 
 
 class ChatMessagesResponse(BaseModel):
-    """Messages after an optional cursor, in chronological order."""
+    """One chronological page; has_more refers to the requested paging direction."""
     messages: list[ChatMessagePublic]
+    has_more: bool = False
 
 
 class ChatReadRequest(ChatRequest):

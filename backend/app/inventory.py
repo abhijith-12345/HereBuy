@@ -64,7 +64,7 @@ def available_quantity(listing: Listing) -> Decimal:
 
 def public_status(listing: Listing) -> str:
     """Distinguishes held and empty stock from permanently sold listings."""
-    if listing.status == "sold":
+    if listing.status == "sold" or Decimal(listing.inventory_quantity or 0) <= 0:
         return "sold"
     if listing.status == "reserved":
         return "reserved"
@@ -107,6 +107,9 @@ def listing_public(listing: Listing, *, private: bool = False) -> ListingPublic:
         currency_code=listing.currency_code or "INR",
         currency_exponent=exponent,
         inventory_quantity=decimal_text(quantity),
+        sold_quantity=decimal_text(listing.sold_quantity or 0),
+        availability=("inactive" if listing.status != "available" else "sold_out" if quantity <= 0 else
+                      "fully_reserved" if quantity <= reserved else "partially_reserved" if reserved > 0 else "available"),
         reserved_quantity=decimal_text(reserved),
         available_quantity=decimal_text(max(quantity - reserved, Decimal("0"))),
         quantity_unit=listing.quantity_unit or "piece",

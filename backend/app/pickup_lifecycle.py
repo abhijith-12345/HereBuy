@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import PickupAppointment, ProductReservation, ReservationExtensionRequest, SharedPickupLocation
+from app.models import PickupAppointment, ProductReservation, ReservationExtensionRequest, SharedPickupLocation, PickupReminder
 
 
 def invalidate_reservation_pickup_state(db: Session, reservation_id: str, reservation_status: str) -> None:
@@ -16,8 +16,12 @@ def invalidate_reservation_pickup_state(db: Session, reservation_id: str, reserv
         PickupAppointment.status.in_(("PENDING", "CONFIRMED")),
     )).all()
     for item in appointments:
-        item.status = "EXPIRED" if reservation_status == "EXPIRED" and item.status == "PENDING" else "CANCELLED"
+        if reservation_status != "FULFILLED" or item.status == "PENDING":
+            item.status = "EXPIRED" if reservation_status == "EXPIRED" and item.status == "PENDING" else "CANCELLED"
         item.updated_at = now
+        for reminder in db.scalars(select(PickupReminder).where(PickupReminder.appointment_id == item.id,
+                                                               PickupReminder.sent_at.is_(None))):
+            reminder.sent_at = now  # Reuse the durable claim marker to invalidate remaining reminders.
     extensions = db.scalars(select(ReservationExtensionRequest).where(
         ReservationExtensionRequest.reservation_id == reservation_id,
         ReservationExtensionRequest.status == "PENDING",

@@ -75,6 +75,8 @@ data class ListingItem(
     @SerialName("currency_code") val currencyCode: String = "INR",
     @SerialName("currency_exponent") val currencyExponent: Int = 2,
     @SerialName("inventory_quantity") val inventoryQuantity: String = "1",
+    @SerialName("sold_quantity") val soldQuantity: String = "0",
+    val availability: String = "available",
     @SerialName("reserved_quantity") val reservedQuantity: String = "0",
     @SerialName("available_quantity") val availableQuantity: String = "1",
     @SerialName("quantity_unit") val quantityUnit: String = "piece",

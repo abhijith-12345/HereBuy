@@ -1,6 +1,7 @@
 """Creates the SQLAlchemy engine/session and applies safe development schema updates."""
 
 from pathlib import Path
+import re
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
@@ -272,3 +273,53 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def migrate_transaction_schema() -> None:
+    """Preserve rows and foreign keys while extending SQLite's reservation CHECK."""
+    if engine.dialect.name == "sqlite":
+        raw = engine.raw_connection()
+        try:
+            raw.execute("PRAGMA foreign_keys=OFF")
+            raw.execute("BEGIN IMMEDIATE")
+            row = raw.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='product_reservations'").fetchone()
+            if row and "FULFILLED" not in row[0]:
+                indexes = raw.execute("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='product_reservations' AND sql IS NOT NULL").fetchall()
+                ddl = re.sub(r'^(CREATE TABLE\s+)(?:"product_reservations"|product_reservations)(?=\s*\()',
+                             r'\1product_reservations_phase3c', row[0], count=1, flags=re.IGNORECASE)
+                ddl = ddl.replace("'ACTIVE','CANCELLED','EXPIRED'", "'ACTIVE','FULFILLED','CANCELLED','EXPIRED'")
+                if "product_reservations_phase3c" not in ddl or "FULFILLED" not in ddl:
+                    raise RuntimeError("Unrecognized legacy reservation schema; migration rolled back")
+                raw.execute(ddl)
+                raw.execute("INSERT INTO product_reservations_phase3c SELECT * FROM product_reservations")
+                raw.execute("DROP TABLE product_reservations")
+                raw.execute("ALTER TABLE product_reservations_phase3c RENAME TO product_reservations")
+                for index in indexes:
+                    raw.execute(index[0])
+            columns = {row[1] for row in raw.execute("PRAGMA table_info(listings)")}
+            if "sold_quantity" not in columns:
+                raw.execute("ALTER TABLE listings ADD COLUMN sold_quantity NUMERIC(18,3) NOT NULL DEFAULT 0")
+            if raw.execute("PRAGMA foreign_key_check").fetchone():
+                raise RuntimeError("Transaction migration foreign key validation failed")
+            raw.commit()
+        except Exception:
+            raw.rollback()
+            raise
+        finally:
+            raw.execute("PRAGMA foreign_keys=ON")
+            raw.close()
+    else:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE listings ADD COLUMN IF NOT EXISTS sold_quantity NUMERIC(18,3) NOT NULL DEFAULT 0"))
+            connection.execute(text("ALTER TABLE product_reservations DROP CONSTRAINT IF EXISTS ck_product_reservation_status"))
+            connection.execute(text("ALTER TABLE product_reservations ADD CONSTRAINT ck_product_reservation_status CHECK (status IN ('ACTIVE','FULFILLED','CANCELLED','EXPIRED'))"))
+    with engine.begin() as connection:
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_reservations_buyer_created ON product_reservations (buyer_id, created_at)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_reservations_seller_created ON product_reservations (seller_id, created_at)"))
+    from app.transactions import ensure_transaction
+    from app.models import ProductReservation
+    from sqlalchemy import select
+    with SessionLocal() as db:
+        for reservation in db.scalars(select(ProductReservation)).all():
+            ensure_transaction(db, reservation)
+        db.commit()

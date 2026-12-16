@@ -29,8 +29,12 @@ import com.nearnest.data.remote.ApiUser
 class ProfileScreen(
     private val activity: Activity,
     private val currentUser: ApiUser,
-    private val onSignOut: () -> Unit
+    private val onSignOut: () -> Unit,
+    private val onOpenConversation: (String) -> Unit = {}
 ) {
+    private val transactions by lazy { TransactionUi(activity, currentUser.id, openConversation = onOpenConversation) }
+    fun dispose() = transactions.dispose()
+
     private var avatarView: ImageView? = null
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -75,6 +79,7 @@ class ProfileScreen(
         ).forEach { (title, description, icon) ->
             content.addView(menuRow(icon, title, description) {
                 when (title) {
+                    "My Transactions" -> transactions.history()
                     "Location & Privacy" -> activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                         data = Uri.fromParts("package", activity.packageName, null)
                     })
@@ -94,7 +99,9 @@ class ProfileScreen(
     }
 
     /** Refreshes profile data currently shown on screen. */
-    fun refresh() = Unit
+    fun refresh() {
+        transactions.refreshOpenViews()
+    }
 
     private fun contactCard(): View = cardContainer().apply {
         orientation = LinearLayout.HORIZONTAL

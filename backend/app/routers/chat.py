@@ -261,10 +261,13 @@ def get_user_chat_keys(
 
 @router.get("/conversations", response_model=list[ChatConversationPublic])
 def get_conversations(
+    response: Response,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ChatConversationPublic]:
-    """Lists the current user's direct conversations, newest activity first."""
+    """Lists chats and piggybacks a public inventory revision on existing foreground refreshes."""
+    count, version = db.execute(select(func.count(Listing.id), func.coalesce(func.sum(Listing.inventory_version), 0))).one()
+    response.headers["X-Marketplace-Revision"] = f"{count}:{version}"
     conversations = db.scalars(
         select(ChatConversation)
         .where(or_(ChatConversation.participant_a_id == user.id, ChatConversation.participant_b_id == user.id))
@@ -369,10 +372,11 @@ def get_messages(
     conversation_id: str,
     after: str | None = Query(default=None, min_length=36, max_length=36),
     before: str | None = Query(default=None, min_length=36, max_length=36),
+    limit: int = Query(default=MAX_MESSAGES_PER_PAGE, ge=1, le=MAX_MESSAGES_PER_PAGE),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatMessagesResponse:
-    """Returns ciphertext messages for one participant, with an optional message-ID cursor."""
+    """Returns a bounded ciphertext page, starting with the latest messages by default."""
     conversation = db.get(ChatConversation, conversation_id)
     _require_enquiry(conversation, user, db)
     ids = thread_ids(conversation, db)
@@ -385,9 +389,7 @@ def get_messages(
             raise HTTPException(status_code=422, detail="Invalid message cursor")
         query = query.where(or_(ChatMessage.created_at < cursor.created_at,
             and_(ChatMessage.created_at == cursor.created_at, ChatMessage.id < cursor.id)))
-        messages = db.scalars(query.order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(MAX_MESSAGES_PER_PAGE)).all()
-        return ChatMessagesResponse(messages=[ChatMessagePublic.model_validate(message) for message in reversed(messages)])
-    if after:
+    elif after:
         cursor = db.get(ChatMessage, after)
         if cursor is None or cursor.conversation_id not in ids:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid message cursor")
@@ -397,15 +399,15 @@ def get_messages(
                 and_(ChatMessage.created_at == cursor.created_at, ChatMessage.id > cursor.id),
             )
         )
-    else:
-        query = query.order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(MAX_MESSAGES_PER_PAGE)
-        newest_first = db.scalars(query).all()
-        return ChatMessagesResponse(messages=[ChatMessagePublic.model_validate(message) for message in reversed(newest_first)])
-
-    messages = db.scalars(
-        query.order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc()).limit(MAX_MESSAGES_PER_PAGE)
-    ).all()
-    return ChatMessagesResponse(messages=[ChatMessagePublic.model_validate(message) for message in messages])
+    order = (ChatMessage.created_at.asc(), ChatMessage.id.asc()) if after else (
+        ChatMessage.created_at.desc(), ChatMessage.id.desc())
+    rows = db.scalars(query.order_by(*order).limit(limit + 1)).all()
+    has_more = len(rows) > limit
+    messages = rows[:limit]
+    if not after:
+        messages.reverse()
+    return ChatMessagesResponse(
+        messages=[ChatMessagePublic.model_validate(message) for message in messages], has_more=has_more)
 
 
 @router.post(

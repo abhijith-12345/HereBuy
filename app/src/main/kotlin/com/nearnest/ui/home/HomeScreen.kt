@@ -65,8 +65,10 @@ class HomeScreen(
     private var chatView: View? = null
     private var contentTopInset = 0
     private var contentBottomInset = 0
+    private var contentKeyboardInset = 0
     private var notificationsScreen: ListingNotificationsScreen? = null
     private var alertPollingJob: Job? = null
+    private var marketplaceSignature: String? = null
     private var chatUnreadPollingJob: Job? = null
     private var notificationBadgeUpdater: ((Int) -> Unit)? = null
     private var bottomNavigationBar: BottomNavBar? = null
@@ -92,7 +94,7 @@ class HomeScreen(
         val compact = isCompactLayout()
         val navigationBarHeightDp = if (compact) 82 else 100
         val mapControls = mutableListOf<View>()
-        val profileScreen = ProfileScreen(activity, currentUser, onSignOut)
+        val profileScreen = ProfileScreen(activity, currentUser, onSignOut, onOpenConversation = { openChatConversation(it) })
         activeProfileScreen = profileScreen
         val profileView = profileScreen.createView(navigationBarHeightDp).apply {
             visibility = View.GONE
@@ -225,6 +227,7 @@ class HomeScreen(
                     profileView.visibility = View.VISIBLE
                 }
                 BottomNavBar.Destination.HOME -> {
+                    mapScreen.refreshNearbyListings()
                     chatScreen?.setVisible(false)
                     chatView?.visibility = View.GONE
                     alertsView.visibility = View.GONE
@@ -250,7 +253,7 @@ class HomeScreen(
                     if (chatView == null) {
                         prepareChatScreen()
                         chatView = chatScreen?.createView()?.apply {
-                            setPadding(0, contentTopInset, 0, contentBottomInset + dp(navigationBar.preferredHeightDp))
+                            setPadding(0, contentTopInset, 0, chatBottomPadding(navigationBar))
                             clipToPadding = false
                         }
                         chatView?.let { view ->
@@ -406,6 +409,12 @@ class HomeScreen(
             }
             contentTopInset = topInset
             contentBottomInset = bottomInset
+            contentKeyboardInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(WindowInsets.Type.ime()).bottom
+            } else {
+                // Earlier Android versions resize the window with adjustResize.
+                0
+            }
 
             val searchLayout = searchBar.layoutParams as FrameLayout.LayoutParams
             searchLayout.topMargin = topInset + dp(searchTopOffsetDp)
@@ -427,7 +436,7 @@ class HomeScreen(
             alertsView.setPadding(0, topInset, 0, bottomInset)
             activeSellView?.setPadding(0, topInset, 0, bottomInset)
             activeMyListingsView?.setPadding(0, topInset, 0, bottomInset)
-            chatView?.setPadding(0, topInset, 0, bottomInset + dp(navigationBar.preferredHeightDp))
+            chatView?.setPadding(0, topInset, 0, chatBottomPadding(navigationBar))
 
             mapScreen.setBottomObstructionPx(bottomInset + dp(gpsBottomMarginDp))
             insets
@@ -458,6 +467,14 @@ class HomeScreen(
 
         return root
     }
+
+    private fun chatBottomPadding(navigationBar: BottomNavBar): Int =
+        if (contentKeyboardInset > 0) {
+            // The keyboard covers bottom navigation; place the composer directly above it.
+            maxOf(contentBottomInset, contentKeyboardInset)
+        } else {
+            contentBottomInset + dp(navigationBar.preferredHeightDp)
+        }
 
     /** Closes the topmost in-app screen and reports whether Back was consumed. */
     fun handleBackPressed(): Boolean = backAction?.invoke() ?: false
@@ -492,6 +509,7 @@ class HomeScreen(
     /** Resumes owned map views and location updates. */
     fun onResume() {
         hasResumed = true
+        activeProfileScreen?.refresh()
         mapScreen.onResume()
         activePicker?.onResume()
         chatScreen?.onResume()
@@ -526,6 +544,8 @@ class HomeScreen(
 
     /** Releases resources and cancels work owned by this screen. */
     fun onDestroy() {
+        activeProfileScreen?.dispose()
+        activeProfileScreen = null
         backAction = null
         alertPollingJob?.cancel()
         alertScope.coroutineContext[Job]?.cancel()
@@ -631,7 +651,17 @@ class HomeScreen(
                 }
                 if (selectedDestination != BottomNavBar.Destination.CHAT) {
                     try {
-                        val unreadCount = chatRepository.getConversations(token).sumOf { it.unreadCount }
+                        val threads = chatRepository.getConversations(token)
+                        val signature = chatRepository.inventoryRevision + threads.joinToString { "${it.id}:${it.updatedAt}" }
+                        if (marketplaceSignature != signature) {
+                            if (marketplaceSignature != null) {
+                                mapScreen.refreshNearbyListings()
+                                activeMyListingsScreen?.refresh()
+                                activeProfileScreen?.refresh()
+                            }
+                            marketplaceSignature = signature
+                        }
+                        val unreadCount = threads.sumOf { it.unreadCount }
                         bottomNavigationBar?.setChatCount(unreadCount)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
