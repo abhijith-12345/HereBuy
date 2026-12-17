@@ -105,7 +105,7 @@ class AuthScreen(
             isAllCaps = false
             textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.WHITE)
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_on_primary))
             background = GradientDrawable().apply {
                 setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 cornerRadius = dp(12).toFloat()

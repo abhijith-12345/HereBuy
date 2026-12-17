@@ -69,6 +69,8 @@ class HomeScreen(
     private var chatView: View? = null
     private var contentTopInset = 0
     private var contentBottomInset = 0
+    private var contentLeftInset = 0
+    private var contentRightInset = 0
     private var contentKeyboardInset = 0
     private var notificationsScreen: ListingNotificationsScreen? = null
     private var alertPollingJob: Job? = null
@@ -215,6 +217,9 @@ class HomeScreen(
                 )
                 activeMyListingsScreen = screen
                 activeMyListingsView = screen.createView()
+                activeMyListingsView?.setPadding(
+                    contentLeftInset, contentTopInset, contentRightInset, contentBottomInset
+                )
                 root.addView(activeMyListingsView, FrameLayout.LayoutParams(-1, -1))
             }
         }
@@ -405,14 +410,28 @@ class HomeScreen(
             }
         }
         root.setOnApplyWindowInsetsListener { _, insets ->
-            val (topInset, bottomInset) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
+            val (leftInset, topInset, rightInset, bottomInset) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val systemBars = insets.getInsets(WindowInsets.Type.systemBars())
-                systemBars.top to systemBars.bottom
+                val safeCutout = insets.getInsets(WindowInsets.Type.displayCutout())
+                listOf(
+                    maxOf(systemBars.left, safeCutout.left),
+                    maxOf(systemBars.top, safeCutout.top),
+                    maxOf(systemBars.right, safeCutout.right),
+                    maxOf(systemBars.bottom, safeCutout.bottom)
+                )
             } else {
-                insets.systemWindowInsetTop to insets.systemWindowInsetBottom
+                listOf(
+                    maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
+                    maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
+                    maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
+                    maxOf(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0)
+                )
             }
             contentTopInset = topInset
             contentBottomInset = bottomInset
+            contentLeftInset = leftInset
+            contentRightInset = rightInset
             contentKeyboardInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 insets.getInsets(WindowInsets.Type.ime()).bottom
             } else {
@@ -439,7 +458,7 @@ class HomeScreen(
             profileView.setPadding(0, topInset, 0, bottomInset)
             alertsView.setPadding(0, topInset, 0, bottomInset)
             activeSellView?.setPadding(0, topInset, 0, bottomInset)
-            activeMyListingsView?.setPadding(0, topInset, 0, bottomInset)
+            activeMyListingsView?.setPadding(leftInset, topInset, rightInset, bottomInset)
             chatView?.setPadding(0, topInset, 0, chatBottomPadding(navigationBar))
 
             mapScreen.setBottomObstructionPx(bottomInset + dp(gpsBottomMarginDp))
@@ -639,7 +658,7 @@ class HomeScreen(
                         savedChatNavigationBarColor = activity.window.navigationBarColor
                         savedChatSystemUiFlags = activity.window.decorView.systemUiVisibility
                         activity.window.statusBarColor = activity.getColor(R.color.hb_header_background)
-                        activity.window.navigationBarColor = activity.getColor(R.color.hb_screen_background)
+                        activity.window.navigationBarColor = activity.getColor(R.color.hb_nav_background)
                         var flags = activity.window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
                         activity.window.decorView.systemUiVisibility = flags

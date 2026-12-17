@@ -108,7 +108,7 @@ class PickupLocationPicker(
         val useButton = Button(activity).apply {
             text = "Use this pickup spot"
             isEnabled = false
-            setTextColor(Color.WHITE)
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_on_primary))
             backgroundTintList = android.content.res.ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             setOnClickListener { selectedPoint?.let(onSelected) }
         }
@@ -238,7 +238,7 @@ class PickupLocationPicker(
             super.onDraw(canvas)
             val cx = width / 2f
             val cy = height / 2f - dp(6)
-            paint.color = Color.WHITE
+            paint.color = context.getColor(com.nearnest.R.color.hb_white)
             paint.setShadowLayer(dp(3).toFloat(), 0f, dp(2).toFloat(), context.getColor(com.nearnest.R.color.hb_warm_shadow))
             canvas.drawCircle(cx, cy, dp(12).toFloat(), paint)
             paint.clearShadowLayer()

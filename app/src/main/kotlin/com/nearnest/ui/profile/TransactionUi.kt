@@ -131,8 +131,9 @@ class TransactionUi(private val activity: Activity, private val userId: String,
                     child.setPadding(0, dp(2), 0, dp(2))
                     child.textSize = 12f
                     child.setTextColor(activity.getColor(when {
-                        child is Button -> R.color.hb_primary_emerald
-                        i == 0 && t.status == "COMPLETED" -> R.color.hb_success_text
+                        child is Button -> R.color.hb_deep_emerald
+                        i == 0 && t.status == "COMPLETED" -> R.color.hb_completed_text
+                        i == 0 && t.status in setOf("CANCELLED", "EXPIRED", "DISPUTED") -> R.color.hb_inactive_text
                         i == 0 -> R.color.hb_offer_heading
                         else -> R.color.hb_text_secondary
                     }))
@@ -146,7 +147,7 @@ class TransactionUi(private val activity: Activity, private val userId: String,
                 }
             }
             val toggle = text("").apply {
-                textSize = 12f; minHeight = dp(36); setTextColor(activity.getColor(R.color.hb_primary_emerald))
+                textSize = 12f; minHeight = dp(36); setTextColor(activity.getColor(R.color.hb_deep_emerald))
                 gravity = android.view.Gravity.CENTER_VERTICAL
             }
             fun updateDetails() {

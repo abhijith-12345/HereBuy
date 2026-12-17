@@ -91,7 +91,7 @@ class MapScreen(private val activity: Activity) {
         mapStatus = TextView(activity).apply {
             text = "Loading map..."
             textSize = 14f
-            setTextColor(Color.WHITE)
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_on_primary))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(11), dp(16), dp(11))
@@ -335,15 +335,19 @@ class MapScreen(private val activity: Activity) {
             "unavailable" -> "Currently unavailable"
             else -> "${MarketplaceMoney.formatQuantity(listing.availableQuantity, listing.quantityUnit)} available"
         }
-        val distance = NumberFormat.getNumberInstance(listingFormat).apply {
-            maximumFractionDigits = 1
-        }.format(listing.distanceMeters / 1_000.0) + " km away"
+        val distance = currentUserLocation()?.let { user ->
+            val meters = FloatArray(1)
+            Location.distanceBetween(user.latitude, user.longitude, listing.latitude, listing.longitude, meters)
+            NumberFormat.getNumberInstance(listingFormat).apply {
+                maximumFractionDigits = 1
+            }.format(meters[0] / 1_000.0) + " km away"
+        }
         val details = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             addView(TextView(activity).apply {
                 text = listing.title
                 textSize = 17f
-                setTextColor(activity.getColor(com.nearnest.R.color.hb_primary_emerald))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 typeface = Typeface.DEFAULT_BOLD
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -359,11 +363,13 @@ class MapScreen(private val activity: Activity) {
                 textSize = 12f
                 setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             })
-            addView(TextView(activity).apply {
-                text = distance
-                textSize = 13f
-                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
-            })
+            if (distance != null) {
+                addView(TextView(activity).apply {
+                    text = distance
+                    textSize = 13f
+                    setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
+                })
+            }
         }
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -380,10 +386,10 @@ class MapScreen(private val activity: Activity) {
             addView(Button(activity).apply {
                 text = "View"
                 isAllCaps = false
-                setTextColor(Color.WHITE)
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_on_primary))
                 minHeight = dp(48)
                 background = android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(0x33FFFFFF),
+                    android.content.res.ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_primary_ripple)),
                     GradientDrawable().apply {
                         setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                         cornerRadius = dp(24).toFloat()
@@ -407,7 +413,7 @@ class MapScreen(private val activity: Activity) {
         })
     }
 
-    private fun showListingDetails(listing: NearbyListing, price: String, distance: String) {
+    private fun showListingDetails(listing: NearbyListing, price: String, distance: String?) {
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(12), dp(24), dp(20))
@@ -430,8 +436,8 @@ class MapScreen(private val activity: Activity) {
         }, 14f, activity.getColor(com.nearnest.R.color.hb_text_secondary), bold = true)
         detailsListingId = listing.id
         detailsAvailability = content.getChildAt(content.childCount - 1) as? TextView
-        addText(listOf(listing.category, distance, listing.pickupArea)
-            .filter { it.isNotBlank() }.joinToString(" · "), 14f, activity.getColor(com.nearnest.R.color.hb_text_secondary))
+        addText(listOfNotNull(listing.category, distance, listing.pickupArea)
+            .filter { it.isNotBlank() }.joinToString(" \u00B7 "), 14f, activity.getColor(com.nearnest.R.color.hb_text_secondary))
         addText(listing.description.ifBlank { "No description provided." }, 16f, activity.getColor(com.nearnest.R.color.hb_text_primary))
         val photos = listing.photoUrls.mapIndexed { index, source ->
             val preview = android.widget.ImageView(activity).apply {

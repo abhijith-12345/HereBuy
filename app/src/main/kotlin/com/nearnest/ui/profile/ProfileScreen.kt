@@ -167,7 +167,7 @@ class ProfileScreen(
                 addView(TextView(activity).apply {
                     text = title
                     textSize = 15f
-                    setTextColor(Color.BLACK)
+                    setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
                 })
                 addView(TextView(activity).apply {
@@ -227,13 +227,13 @@ class ProfileScreen(
         avatarStack.addView(TextView(activity).apply {
             text = currentUser.displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
             textSize = 36f
-            setTextColor(Color.WHITE)
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_white))
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
-                setStroke(dp(4), Color.WHITE)
+                setStroke(dp(4), activity.getColor(com.nearnest.R.color.hb_white))
             }
         }, FrameLayout.LayoutParams(avatarSize, avatarSize, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         val photo = ImageView(activity).apply {
@@ -241,7 +241,7 @@ class ProfileScreen(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
-                setStroke(dp(4), Color.WHITE)
+                setStroke(dp(4), activity.getColor(com.nearnest.R.color.hb_white))
             }
             clipToOutline = true
             visibility = View.GONE
@@ -251,7 +251,7 @@ class ProfileScreen(
         avatarStack.addView(photo, FrameLayout.LayoutParams(avatarSize, avatarSize, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         avatarStack.addView(ImageView(activity).apply {
             setImageResource(android.R.drawable.ic_menu_camera)
-            setColorFilter(Color.BLACK)
+            setColorFilter(activity.getColor(com.nearnest.R.color.hb_heading))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
@@ -285,7 +285,7 @@ class ProfileScreen(
         header.addView(TextView(activity).apply {
             text = "✓  Get verified"
             textSize = 13f
-            setTextColor(Color.WHITE)
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_on_primary))
             gravity = Gravity.CENTER
             setPadding(dp(15), dp(7), dp(15), dp(7))
             background = GradientDrawable().apply {
@@ -472,7 +472,7 @@ class ProfileScreen(
             setTextColor(activity.getColor(com.nearnest.R.color.hb_error_text))
             backgroundTintList = android.content.res.ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_error_background))
         } else {
-            setTextColor(activity.getColor(com.nearnest.R.color.hb_primary_emerald))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             backgroundTintList = android.content.res.ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_light_sage))
         }
     }

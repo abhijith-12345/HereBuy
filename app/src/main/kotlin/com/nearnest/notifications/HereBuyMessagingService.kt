@@ -17,9 +17,20 @@ import com.google.firebase.messaging.RemoteMessage
 import com.nearnest.BuildConfig
 import com.nearnest.MainActivity
 import com.nearnest.R
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 
 /** Creates Firebase configuration from local.properties, keeping Firebase setup optional for builds. */
 object HereBuyPush {
+    internal data class ChatUpdate(val conversationId: String, val marketplace: Boolean)
+
+    private val chatUpdates = MutableSharedFlow<ChatUpdate>(extraBufferCapacity = 32)
+    internal val incomingChats = chatUpdates.asSharedFlow()
+
+    internal fun signalIncomingChat(conversationId: String, marketplace: Boolean) {
+        chatUpdates.tryEmit(ChatUpdate(conversationId, marketplace))
+    }
+
     const val CHANNEL_ID = "nearby_products"
     private const val PREFS = "herebuy_push"
     private const val TOKEN_KEY = "fcm_token"
@@ -110,6 +121,10 @@ class HereBuyMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val data = message.data
         val conversationId = data["conversation_id"]
+        val kind = data["kind"]
+        if (conversationId != null && (kind == "chat" || kind == "marketplace")) {
+            HereBuyPush.signalIncomingChat(conversationId, marketplace = kind == "marketplace")
+        }
         if (conversationId != null && HereBuyPush.isViewingConversation(this, conversationId)) return
         HereBuyPush.show(
             this,

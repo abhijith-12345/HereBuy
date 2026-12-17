@@ -66,7 +66,7 @@ class BottomNavBar(
                     gravity = Gravity.CENTER
                     textSize = 9f
                     includeFontPadding = false
-                    setTextColor(Color.WHITE)
+                    setTextColor(context.getColor(R.color.hb_text_on_primary))
                     background = rounded(context.getColor(R.color.hb_error_text), 12)
                     visibility = View.GONE
                     contentDescription = if (destination == Destination.CHAT) "Unread messages" else "Unread alerts"
@@ -112,7 +112,7 @@ class BottomNavBar(
         })
         val addButton = FrameLayout(context).apply {
             background = RippleDrawable(
-                ColorStateList.valueOf(Color.argb(40, 255, 255, 255)),
+                ColorStateList.valueOf(context.getColor(R.color.hb_primary_ripple)),
                 GradientDrawable(GradientDrawable.Orientation.TL_BR,
                     intArrayOf(context.getColor(R.color.hb_deep_emerald), context.getColor(R.color.hb_deep_emerald))).apply {
                     shape = GradientDrawable.OVAL
@@ -124,7 +124,7 @@ class BottomNavBar(
             isFocusable = true
             setOnClickListener { onSellingClick() }
             addView(ImageView(context).apply {
-                setImageDrawable(ChatIconDrawable(ChatIcon.PLUS, Color.WHITE))
+                setImageDrawable(ChatIconDrawable(ChatIcon.PLUS, context.getColor(R.color.hb_text_on_primary)))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LayoutParams(dp(30), dp(30), Gravity.CENTER))
         }
@@ -139,7 +139,7 @@ class BottomNavBar(
         inboxAppearance = destination == Destination.CHAT
         barSurface.invalidate()
         sellingButton.background = RippleDrawable(
-            ColorStateList.valueOf(Color.argb(40, 255, 255, 255)),
+                ColorStateList.valueOf(context.getColor(R.color.hb_primary_ripple)),
             GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 intArrayOf(context.getColor(R.color.hb_deep_emerald), context.getColor(R.color.hb_deep_emerald))).apply {
                 shape = GradientDrawable.OVAL

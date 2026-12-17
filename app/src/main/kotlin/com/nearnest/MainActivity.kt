@@ -123,9 +123,9 @@ class MainActivity : Activity() {
         withTimeoutOrNull(1_000L) { startupAnimationFinished.await() }
     }
 
-    /** Shows the Blender-rendered HereBuy animation on the dark brand gradient. */
+    /** Shows the HereBuy startup animation on the mint brand gradient. */
     private fun showStartupLoading() {
-        applyDarkSystemBars()
+        applyLightSystemBars()
         startupAnimationStarted = CompletableDeferred()
         startupAnimationFinished = CompletableDeferred()
         val animation = StartupAnimationView(
@@ -146,7 +146,7 @@ class MainActivity : Activity() {
     /** Holds the finished brand animation and presents the welcome actions. */
     private fun showWelcomeScreen() {
         startupOverlay = null
-        applyDarkSystemBars()
+        applyLightSystemBars()
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -161,7 +161,7 @@ class MainActivity : Activity() {
         content.addView(TextView(this).apply {
             text = "Neighbourhood\nMarketplace"
             textSize = 21f
-            setTextColor(Color.WHITE)
+            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_heading))
             typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
             this.gravity = Gravity.CENTER
             includeFontPadding = false
@@ -170,17 +170,17 @@ class MainActivity : Activity() {
         content.addView(TextView(this).apply {
             text = "Buy • Sell • Connect\nNearby"
             textSize = 13f
-            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_header_secondary))
+            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_text_secondary))
             this.gravity = Gravity.CENTER
             includeFontPadding = false
             setLineSpacing(dp(2).toFloat(), 1f)
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         content.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1.5f))
 
-        content.addView(welcomeButton("Get Started", this@MainActivity.getColor(com.nearnest.R.color.hb_deep_emerald)) {
+        content.addView(welcomeButton("Get Started", this@MainActivity.getColor(com.nearnest.R.color.hb_primary_dark)) {
             showSignupScreen()
         }, LinearLayout.LayoutParams(-1, dp(50)))
-        content.addView(welcomeButton("Sign In", this@MainActivity.getColor(com.nearnest.R.color.hb_primary_emerald)) {
+        content.addView(welcomeButton("Sign In", this@MainActivity.getColor(com.nearnest.R.color.hb_primary_dark)) {
             showAuthScreen()
         }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(10) })
 
@@ -198,7 +198,7 @@ class MainActivity : Activity() {
         addView(TextView(this@MainActivity).apply {
             text = symbol
             textSize = 18f
-            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_deep_emerald))
+            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_secondary_sage))
             alpha = 0.52f
             this.gravity = Gravity.CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -218,7 +218,7 @@ class MainActivity : Activity() {
             isAllCaps = false
             textSize = 14f
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setTextColor(Color.WHITE)
+            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_text_on_primary))
             background = GradientDrawable().apply {
                 setColor(color)
                 cornerRadius = dp(24).toFloat()
@@ -227,20 +227,9 @@ class MainActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
-    private fun applyDarkSystemBars() {
-        window.statusBarColor = this@MainActivity.getColor(com.nearnest.R.color.hb_primary_emerald)
-        window.navigationBarColor = this@MainActivity.getColor(com.nearnest.R.color.hb_primary_emerald)
-        var flags = window.decorView.systemUiVisibility
-        flags = flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            flags = flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
-        }
-        window.decorView.systemUiVisibility = flags
-    }
-
     private fun applyLightSystemBars() {
         window.statusBarColor = this@MainActivity.getColor(com.nearnest.R.color.hb_screen_background)
-        window.navigationBarColor = this@MainActivity.getColor(com.nearnest.R.color.hb_screen_background)
+        window.navigationBarColor = this@MainActivity.getColor(com.nearnest.R.color.hb_nav_background)
         var flags = window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -257,8 +246,9 @@ class MainActivity : Activity() {
             if (bounds.isEmpty) return
             paint.shader = LinearGradient(
                 0f, bounds.top.toFloat(), 0f, bounds.bottom.toFloat(),
-                intArrayOf(paletteResources.getColor(com.nearnest.R.color.hb_primary_emerald, null), paletteResources.getColor(com.nearnest.R.color.hb_primary_emerald, null), paletteResources.getColor(com.nearnest.R.color.hb_primary_emerald, null)),
-                floatArrayOf(0f, 0.56f, 1f), Shader.TileMode.CLAMP
+                intArrayOf(paletteResources.getColor(com.nearnest.R.color.hb_gradient_header_start, null),
+                    paletteResources.getColor(com.nearnest.R.color.hb_gradient_header_end, null)),
+                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
             )
             canvas.drawRect(bounds, paint)
             paint.shader = RadialGradient(

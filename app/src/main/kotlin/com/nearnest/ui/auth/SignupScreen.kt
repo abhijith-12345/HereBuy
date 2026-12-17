@@ -143,7 +143,7 @@ class SignupScreen(
                     value.isEmpty() -> activity.getColor(com.nearnest.R.color.hb_text_secondary)
                     score <= 1 -> activity.getColor(com.nearnest.R.color.hb_error_text)
                     score == 2 -> activity.getColor(com.nearnest.R.color.hb_pending_text)
-                    score == 3 -> activity.getColor(com.nearnest.R.color.hb_primary_emerald)
+                    score == 3 -> activity.getColor(com.nearnest.R.color.hb_success_text)
                     else -> activity.getColor(com.nearnest.R.color.hb_deep_emerald)
                 }
                 strengthValue.text = when {
@@ -178,7 +178,7 @@ class SignupScreen(
             isAllCaps = false
             textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.WHITE)
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_on_primary))
             background = GradientDrawable().apply {
                 setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 cornerRadius = dp(12).toFloat()

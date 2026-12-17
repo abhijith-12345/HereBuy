@@ -194,7 +194,7 @@ class SellItemScreen(
 
         saveButton = Button(activity).apply {
             text = "Post item for sale"
-            setTextColor(Color.WHITE)
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_on_primary))
             backgroundTintList = ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             setOnClickListener { submit() }
         }

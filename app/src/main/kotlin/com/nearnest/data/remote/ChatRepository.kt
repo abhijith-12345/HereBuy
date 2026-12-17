@@ -99,6 +99,7 @@ class ChatRepository(context: Context) {
                 local.message.senderId == userId -> "SENT"
                 else -> "DELIVERED_LOCAL"
             }
+            if (updatedMessage == local.message && deliveryState == row.deliveryState) continue
             dao.putMessages(listOf(row.copy(deliveryState = deliveryState,
                 payloadJson = localJson.encodeToString(local.copy(message = updatedMessage)))))
         }
@@ -721,12 +722,30 @@ class ChatRepository(context: Context) {
 
     /** Pins the exact public-key version whose safety number the screen accepted. */
     suspend fun trustPeerIdentity(token: String, userId: String, identity: ChatLocalIdentity, peerId: String, expectedNumber: String) {
+        verifyAndPinPeerKey(token, userId, identity, peerId) { number ->
+            if (number != expectedNumber) {
+                throw ChatCryptoManager.ChatCryptoException("Chat security changed again. Check the safety number.")
+            }
+            true
+        }
+    }
+
+    suspend fun verifyAndPinPeerKey(
+        token: String,
+        userId: String,
+        identity: ChatLocalIdentity,
+        peerId: String,
+        shouldPin: (String) -> Boolean
+    ): String {
         val peer = getUserKeys(token, peerId).keys.maxByOrNull { it.keyVersion }
             ?: throw RecipientKeysUnavailableException()
-        if (ChatProtocol.safetyNumber(userId, identity, peerId, peer) != expectedNumber) {
-            throw ChatCryptoManager.ChatCryptoException("Chat security changed again. Check the safety number.")
+        val number = ChatProtocol.safetyNumber(userId, identity, peerId, peer)
+        if (!shouldPin(number)) return number
+        val key = trustedKeyId(userId, peerId, peer.keyVersion)
+        if (trustedKeys.getString(key, null) != keyFingerprint(peer.encryptionPublicKey, peer.signingPublicKey)) {
+            rememberTrustedKey(userId, peerId, peer.keyVersion, peer.encryptionPublicKey, peer.signingPublicKey)
         }
-        rememberTrustedKey(userId, peerId, peer.keyVersion, peer.encryptionPublicKey, peer.signingPublicKey)
+        return number
     }
 
     private fun trustedKeyId(userId: String, senderId: String, version: Int) = "$userId:$senderId:$version"

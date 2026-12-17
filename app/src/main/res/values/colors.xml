@@ -1,67 +1,104 @@
-<!-- Shared application color values. -->
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Pastel Emerald application palette. -->
-    <color name="hb_primary_emerald">#487A55</color>
-    <color name="hb_secondary_sage">#7FB069</color>
-    <color name="hb_deep_emerald">#3D6947</color>
-    <color name="hb_dark_emerald">#294C32</color>
-    <color name="hb_light_sage">#E6EFDC</color>
-    <color name="hb_screen_background">#F7FBEF</color>
-    <color name="hb_product_background">#E8F6E9</color>
-    <color name="hb_card_background">#FFFFFF</color>
-    <color name="hb_white">#FFFFFF</color>
-    <color name="hb_border">#DCE8D5</color>
-    <color name="hb_text_primary">#243528</color>
-    <color name="hb_text_secondary">#657565</color>
-    <color name="hb_header_text">#FFFFFF</color>
-    <color name="hb_header_secondary">#E8F6E9</color>
-    <color name="hb_message_incoming">#FFFFFF</color>
-    <color name="hb_message_outgoing">#E5F3CB</color>
-    <color name="hb_message_timestamp">#657565</color>
-    <color name="hb_message_read">#3D6947</color>
-    <color name="hb_avatar_background">#E6EFDC</color>
-    <color name="hb_header_avatar_background">#E5F3CB</color>
-    <color name="hb_avatar_text">#3D6947</color>
-    <color name="hb_online">#4EAD65</color>
-    <color name="hb_encryption">#E8F6E9</color>
-    <color name="hb_selling_background">#E6EFDC</color>
-    <color name="hb_selling_text">#3D6947</color>
-    <color name="hb_buying_background">#E4EEF7</color>
-    <color name="hb_buying_text">#365F82</color>
-    <color name="hb_pending_background">#FFF0D1</color>
-    <color name="hb_pending_text">#946200</color>
-    <color name="hb_success_background">#E5F3CB</color>
-    <color name="hb_success_text">#3D6947</color>
-    <color name="hb_error_background">#FBE5E5</color>
-    <color name="hb_error_text">#B42318</color>
-    <color name="hb_nav_background">#FFFFFF</color>
-    <color name="hb_nav_selected">#E6EFDC</color>
-    <color name="hb_nav_active_icon">#3D6947</color>
-    <color name="hb_nav_active_label">#3D6947</color>
-    <color name="hb_nav_inactive_icon">#657565</color>
-    <color name="hb_price_highlight">#3D6947</color>
-    <color name="hb_offer_heading">#3D6947</color>
-    <color name="hb_composer_background">#FFFFFF</color>
-    <color name="hb_header_background">#487A55</color>
-    <color name="hb_icon_ripple">#18487A55</color>
-    <color name="hb_warm_shadow">#16294C32</color>
-    <color name="hb_welcome_glow">#00487A55</color>
-    <color name="hb_welcome_glow_fade">#00487A55</color>
+    <!-- Global Emerald Green palette -->
+    <color name="hb_primary">#008F50</color>
+    <color name="hb_primary_dark">#005C36</color>
+    <color name="hb_primary_pressed">#006B3C</color>
+    <color name="hb_vibrant_accent">#16B364</color>
+    <color name="hb_accent">@color/hb_vibrant_accent</color>
 
-    <!-- Compatibility aliases for existing application components. -->
-    <color name="hb_dusty_mauve">@color/hb_primary_emerald</color>
-    <color name="hb_deep_mauve">@color/hb_primary_emerald</color>
-    <color name="hb_dark_mauve">@color/hb_dark_emerald</color>
-    <color name="hb_light_mauve">@color/hb_light_sage</color>
-    <color name="hb_sage">@color/hb_secondary_sage</color>
-    <color name="hb_dark_sage">@color/hb_deep_emerald</color>
-    <color name="hb_pastel_sage">@color/hb_message_outgoing</color>
-    <color name="hb_peach">@color/hb_light_sage</color>
-    <color name="hb_apricot">@color/hb_deep_emerald</color>
-    <color name="hb_peach_button_text">@color/hb_deep_emerald</color>
-    <color name="hb_forest_green">@color/hb_header_background</color>
-    <color name="hb_primary_green">@color/hb_primary_emerald</color>
-    <color name="hb_active_green">@color/hb_deep_emerald</color>
-    <color name="hb_dark_green_text">@color/hb_price_highlight</color>
+    <color name="hb_brand_primary">@color/hb_primary</color>
+    <color name="hb_brand_forest">@color/hb_primary_dark</color>
+    <color name="hb_brand_muted">@color/hb_vibrant_accent</color>
+
+    <!-- Backgrounds and surfaces -->
+    <color name="hb_background">#F2F8F4</color>
+    <color name="hb_surface_secondary">#E7F5EC</color>
+    <color name="hb_surface_selected">#C9EED9</color>
+    <color name="hb_surface_alt">#E3F3E9</color>
+    <color name="hb_surface">#FFFFFF</color>
+    <color name="hb_white">#FFFFFF</color>
+    <color name="hb_border">#C7E1D1</color>
+
+    <!-- Typography -->
+    <color name="hb_heading">#102C20</color>
+    <color name="hb_text_primary">#102C20</color>
+    <color name="hb_text_secondary">#52685B</color>
+    <color name="hb_text_muted">#62746A</color>
+    <color name="hb_text_on_primary">#FFFFFF</color>
+
+    <!-- Gradients -->
+    <color name="hb_gradient_primary_start">#008F50</color>
+    <color name="hb_gradient_primary_end">#006B3C</color>
+    <color name="hb_gradient_header_start">#F2F8F4</color>
+    <color name="hb_gradient_header_end">#E7F5EC</color>
+
+    <!-- Semantic colors -->
+    <color name="hb_success_bg">#D5F5E3</color>
+    <color name="hb_success_text">#006B3C</color>
+    <color name="hb_pending_bg">#FFF2D6</color>
+    <color name="hb_pending_text">#946200</color>
+    <color name="hb_completed_bg">#D5F5E3</color>
+    <color name="hb_completed_text">#006B3C</color>
+    <color name="hb_info_bg">#E5EFFB</color>
+    <color name="hb_info_text">#245B91</color>
+    <color name="hb_error_bg">#FDE8E7</color>
+    <color name="hb_error_text">#B42318</color>
+    <color name="hb_inactive_bg">#EDF1EE</color>
+    <color name="hb_inactive_text">#626D66</color>
+
+    <!-- Chat and navigation -->
+    <color name="hb_chat_background">@color/hb_surface_secondary</color>
+    <color name="hb_chat_incoming">@color/hb_white</color>
+    <color name="hb_chat_outgoing">@color/hb_surface_selected</color>
+    <color name="hb_chat_receipt">@color/hb_success_text</color>
+    <color name="hb_nav_background">@color/hb_white</color>
+    <color name="hb_nav_selected">@color/hb_surface_selected</color>
+    <color name="hb_nav_active">@color/hb_primary_dark</color>
+    <color name="hb_nav_inactive">@color/hb_text_secondary</color>
+
+    <!-- Compatibility names used by existing native screens -->
+    <color name="hb_primary_emerald">@color/hb_primary</color>
+    <color name="hb_secondary_sage">@color/hb_vibrant_accent</color>
+    <color name="hb_deep_emerald">@color/hb_primary_dark</color>
+    <color name="hb_dark_emerald">@color/hb_heading</color>
+    <color name="hb_light_sage">@color/hb_surface_selected</color>
+    <color name="hb_screen_background">@color/hb_background</color>
+    <color name="hb_product_background">@color/hb_surface_secondary</color>
+    <color name="hb_card_background">@color/hb_surface</color>
+    <color name="hb_header_text">@color/hb_text_on_primary</color>
+    <color name="hb_header_secondary">@color/hb_text_on_primary</color>
+    <color name="hb_message_incoming">@color/hb_chat_incoming</color>
+    <color name="hb_message_outgoing">@color/hb_chat_outgoing</color>
+    <color name="hb_message_timestamp">@color/hb_text_muted</color>
+    <color name="hb_message_read">@color/hb_success_text</color>
+    <color name="hb_avatar_background">@color/hb_surface_selected</color>
+    <color name="hb_header_avatar_background">@color/hb_surface_selected</color>
+    <color name="hb_avatar_text">@color/hb_primary_dark</color>
+    <color name="hb_online">@color/hb_vibrant_accent</color>
+    <color name="hb_encryption">@color/hb_vibrant_accent</color>
+    <color name="hb_selling_background">@color/hb_success_bg</color>
+    <color name="hb_selling_text">@color/hb_success_text</color>
+    <color name="hb_buying_background">@color/hb_info_bg</color>
+    <color name="hb_buying_text">@color/hb_info_text</color>
+    <color name="hb_pending_background">@color/hb_pending_bg</color>
+    <color name="hb_success_background">@color/hb_success_bg</color>
+    <color name="hb_error_background">@color/hb_error_bg</color>
+    <color name="hb_nav_active_icon">@color/hb_nav_active</color>
+    <color name="hb_nav_active_label">@color/hb_nav_active</color>
+    <color name="hb_nav_inactive_icon">@color/hb_nav_inactive</color>
+    <color name="hb_price_highlight">@color/hb_primary_dark</color>
+    <color name="hb_offer_heading">@color/hb_heading</color>
+    <color name="hb_composer_background">@color/hb_surface</color>
+    <color name="hb_header_background">@color/hb_primary_dark</color>
+    <color name="hb_icon_ripple">#1F008F50</color>
+    <color name="hb_primary_ripple">#33006B3C</color>
+    <color name="hb_modal_scrim">#6E000000</color>
+    <color name="hb_image_backdrop">#FF000000</color>
+    <color name="hb_warm_shadow">#16102C20</color>
+    <color name="hb_welcome_glow">#66C9EED9</color>
+    <color name="hb_welcome_glow_fade">#00C9EED9</color>
+
+    <!-- Shared resource aliases retained for existing application components -->
     <color name="nearnest_icon_background">@color/hb_screen_background</color>
 </resources>
