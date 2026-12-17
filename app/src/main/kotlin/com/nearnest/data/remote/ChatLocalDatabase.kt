@@ -175,8 +175,11 @@ interface ChatLocalDao {
     @Query("SELECT * FROM chat_messages WHERE accountId = :accountId AND conversationId = :conversationId AND payloadJson LIKE '%' || :query || '%' ORDER BY createdAtMillis DESC LIMIT :limit")
     suspend fun searchMessages(accountId: String, conversationId: String, query: String, limit: Int): List<LocalChatMessage>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM chat_messages WHERE accountId = :accountId AND conversationId = :conversationId AND payloadJson LIKE '%' || :query || '%')")
-    suspend fun hasMessageMatch(accountId: String, conversationId: String, query: String): Boolean
+    @Query("""
+        SELECT EXISTS(SELECT 1 FROM chat_messages WHERE accountId = :accountId AND conversationId = :conversationId
+            AND createdAtMillis > :afterMillis AND payloadJson LIKE '%' || :query || '%')
+    """)
+    suspend fun hasMessageMatch(accountId: String, conversationId: String, query: String, afterMillis: Long): Boolean
 
     @Query("SELECT * FROM chat_conversations WHERE accountId = :accountId ORDER BY activityAtMillis DESC")
     fun observeConversations(accountId: String): Flow<List<LocalChatConversation>>

@@ -100,7 +100,7 @@ class MarketplaceApiTests(unittest.TestCase):
         listing = self.db.get(Listing, self.listing.id)
         self.assertEqual(listing.reserved_quantity, Decimal("0.000"))
 
-    def test_one_chat_can_negotiate_and_reserve_two_different_products(self):
+    def test_one_pending_offer_per_chat_with_independent_product_reservations(self):
         first_offer = self.offer().json()
         second_listing = Listing(id=str(uuid.uuid4()), seller_id=self.users[1].id, title="Pears",
             category="Produce", price=50, price_minor_units=5_000, currency_code="INR", currency_exponent=2,
@@ -111,15 +111,78 @@ class MarketplaceApiTests(unittest.TestCase):
         thread = self.client.post("/api/v1/chat/conversations", headers=self.headers[0], json={
             "recipient_id": self.users[1].id, "listing_id": second_listing.id}).json()
         self.assertEqual(thread["id"], self.conversations[0])
-        second = self.client.post(f"{PREFIX}/{thread['id']}/offers", headers=self.headers[0], json={
-            "idempotency_key": str(uuid.uuid4()), "listing_id": second_listing.id,
-            "quantity": "1", "proposed_total_minor": 4_000})
+        def offer_for_second_product():
+            return self.client.post(f"{PREFIX}/{thread['id']}/offers", headers=self.headers[0], json={
+                "idempotency_key": str(uuid.uuid4()), "listing_id": second_listing.id,
+                "quantity": "1", "proposed_total_minor": 4_000})
+
+        blocked = offer_for_second_product()
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.assertEqual(blocked.json()["detail"], "A pending offer already exists in this conversation")
+        accepted = self.action(thread["id"], f"offers/{first_offer['id']}/accept", 1)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(accepted.json()["listing_id"], first_offer["listing_id"])
+        second = offer_for_second_product()
         self.assertEqual(second.status_code, 201, second.text)
-        for offer in (first_offer, second.json()):
-            accepted = self.action(thread["id"], f"offers/{offer['id']}/accept", 1)
-            self.assertEqual(accepted.status_code, 200, accepted.text)
-            self.assertEqual(accepted.json()["listing_id"], offer["listing_id"])
+        accepted = self.action(thread["id"], f"offers/{second.json()['id']}/accept", 1)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(accepted.json()["listing_id"], second_listing.id)
         self.assertEqual(len(self.client.get(f"{PREFIX}/{thread['id']}/reservations", headers=self.headers[0]).json()), 2)
+
+    def test_four_units_stay_available_until_acceptance_and_cancel_releases_once(self):
+        self.listing.inventory_quantity = Decimal("4")
+        self.db.commit()
+        conversation_id = self.conversations[0]
+        listing_url = f"/api/v1/listings/{self.listing.id}"
+
+        def assert_stock(available, reserved):
+            listing = self.client.get(listing_url, headers=self.headers[0]).json()
+            self.assertEqual((listing["inventory_quantity"], listing["available_quantity"], listing["reserved_quantity"]),
+                             ("4", available, reserved))
+
+        first = self.offer(quantity="1")
+        self.assertEqual(first.status_code, 201, first.text)
+        assert_stock("4", "0")
+        duplicate = self.offer(quantity="1")
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(duplicate.json()["detail"], "A pending offer already exists in this conversation")
+        withdrawn = self.action(conversation_id, f"offers/{first.json()['id']}/withdraw", 0)
+        self.assertEqual(withdrawn.json()["status"], "WITHDRAWN")
+        second = self.offer(quantity="1")
+        self.assertEqual(second.status_code, 201, second.text)
+        accepted = self.action(conversation_id, f"offers/{second.json()['id']}/accept", 1)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        assert_stock("3", "1")
+        cancel_path = f"reservations/{accepted.json()['id']}/cancel"
+        cancel_key = str(uuid.uuid4())
+        for _ in range(2):
+            cancelled = self.action(conversation_id, cancel_path, 0, cancel_key)
+            self.assertEqual(cancelled.json()["status"], "CANCELLED")
+            assert_stock("4", "0")
+
+    def test_expired_hold_is_released_before_listing_availability_is_read(self):
+        offer = self.offer(quantity="5").json()
+        accepted = self.action(self.conversations[0], f"offers/{offer['id']}/accept", 1)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        reservation = self.db.get(ProductReservation, accepted.json()["id"])
+        reservation.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        self.db.commit()
+        for _ in range(2):
+            listing = self.client.get(f"/api/v1/listings/{self.listing.id}", headers=self.headers[2]).json()
+            self.assertEqual((listing["inventory_quantity"], listing["available_quantity"], listing["reserved_quantity"]),
+                             ("5", "5", "0"))
+
+    def test_pending_offer_still_takes_precedence_when_another_chat_holds_all_stock(self):
+        first = self.offer(quantity="1").json()
+        other = self.offer(conversation_index=1, creator_index=2, quantity="5").json()
+        accepted = self.action(self.conversations[1], f"offers/{other['id']}/accept", 1)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        duplicate = self.offer(quantity="1")
+        self.assertEqual(duplicate.json()["detail"], "A pending offer already exists in this conversation")
+        self.assertEqual(self.action(self.conversations[0], f"offers/{first['id']}/withdraw", 0).status_code, 200)
+        insufficient = self.offer(quantity="1")
+        self.assertEqual(insufficient.status_code, 409)
+        self.assertEqual(insufficient.json()["detail"], "Requested quantity exceeds available inventory")
 
     def test_zero_offer_total_is_rejected(self):
         response = self.offer(total=0)
@@ -155,6 +218,8 @@ class MarketplaceApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         counter = response.json()
         self.assertEqual(counter["predecessor_id"], offer["id"])
+        listing = self.client.get(f"/api/v1/listings/{self.listing.id}", headers=self.headers[0]).json()
+        self.assertEqual((listing["available_quantity"], listing["reserved_quantity"]), ("5", "0"))
         events = self.client.get(f"{PREFIX}/{self.conversations[0]}/marketplace-events", headers=self.headers[0]).json()["events"]
         self.assertEqual(len(events), 2)
         self.assertEqual(events[0]["offer"]["status"], "COUNTERED")
@@ -300,6 +365,7 @@ class MarketplaceApiTests(unittest.TestCase):
         self.assertEqual(latest["offer"]["status"], "EXPIRED")
         self.assertEqual(self.client.post(f"{PREFIX}/{self.conversations[0]}/offers/{offer['id']}/accept",
             headers=self.headers[1], json={"idempotency_key": str(uuid.uuid4())}).status_code, 409)
+        self.assertEqual(self.offer().status_code, 201)
 
     def test_startup_sweep_recovers_expired_hold_from_database(self):
         offer = self.offer().json()

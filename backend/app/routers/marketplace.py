@@ -59,7 +59,7 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
-def _expire_before_request(db: Session, conversation_id: str, listing_id: str | None = None) -> list[tuple[str, str, str]]:
+def _expire_before_request(db: Session, conversation_id: str | None, listing_id: str | None = None) -> list[tuple[str, str, str]]:
     changes = expire_due_marketplace_records(db, conversation_id=conversation_id, listing_id=listing_id)
     if changes:
         db.commit()
@@ -217,13 +217,6 @@ def _active_reservation(db: Session, conversation_id: str, listing_id: str) -> P
     ))
 
 
-def _current_listing(conversation: ChatConversation, db: Session) -> Listing:
-    listing = db.get(Listing, conversation.listing_id) if conversation.listing_id else None
-    if listing is None or listing.status != "available":
-        raise HTTPException(status_code=409, detail="This listing is no longer available")
-    return listing
-
-
 @router.get("/marketplace-events", response_model=MarketplaceEventsResponse)
 def get_marketplace_events(
     conversation_id: str,
@@ -281,6 +274,14 @@ def create_offer(conversation_id: str, payload: MarketplaceOfferCreate,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> MarketplaceOfferPublic:
     conversation = require_conversation(conversation_id, user, db, contact=True)
     key = _canonical_key(payload.idempotency_key)
+    ids = thread_ids(conversation, db)
+    for thread_id in ids:
+        _expire_before_request(db, thread_id)
+    listing_id = payload.listing_id or conversation.listing_id
+    if listing_id:
+        _expire_before_request(db, None, listing_id)
+    # Use the same lock for requests targeting any legacy conversation in this thread.
+    _lock_conversation(db, ids[0], user)
     existing = _find_existing_idempotent_offer(db, user.id, key)
     if existing:
         try:
@@ -291,20 +292,19 @@ def create_offer(conversation_id: str, payload: MarketplaceOfferCreate,
                 or (payload.listing_id is not None and payload.listing_id != existing.listing_id)):
             raise HTTPException(status_code=409, detail="Idempotency key was already used for a different offer")
         return _offer_public(existing, db)
-    _expire_before_request(db, conversation.id, conversation.listing_id)
-    conversation = _lock_conversation(db, conversation.id, user)
-    listing = db.get(Listing, payload.listing_id) if payload.listing_id else _current_listing(conversation, db)
-    if listing is None or listing.status != "available" or listing.seller_id not in (conversation.participant_a_id, conversation.participant_b_id):
+    listing = db.get(Listing, listing_id) if listing_id else None
+    if listing is None or listing.seller_id not in (conversation.participant_a_id, conversation.participant_b_id):
         raise HTTPException(status_code=404, detail="Listing not found in this chat")
     requested_quantity = parse_quantity(payload.quantity, listing.quantity_unit)
+    if db.scalar(select(ChatMarketplaceOffer.id).where(
+        ChatMarketplaceOffer.conversation_id.in_(ids),
+        ChatMarketplaceOffer.status == "PENDING",
+    ).limit(1)):
+        raise HTTPException(status_code=409, detail="A pending offer already exists in this conversation")
+    if listing.status != "available":
+        raise HTTPException(status_code=409, detail="This listing is no longer available")
     if _active_reservation(db, conversation.id, listing.id):
         raise HTTPException(status_code=409, detail="Cancel the active reservation before starting another offer")
-    if db.scalar(select(ChatMarketplaceOffer.id).where(
-        ChatMarketplaceOffer.conversation_id.in_(thread_ids(conversation, db)),
-        ChatMarketplaceOffer.listing_id == listing.id,
-        ChatMarketplaceOffer.status == "PENDING",
-    )):
-        raise HTTPException(status_code=409, detail="A pending offer already exists in this conversation")
     _rate_limit_offer(db, user.id, datetime.now(timezone.utc))
     recipient_id = conversation.participant_b_id if conversation.participant_a_id == user.id else conversation.participant_a_id
     offer = _offer_from_request(
@@ -312,12 +312,12 @@ def create_offer(conversation_id: str, payload: MarketplaceOfferCreate,
         quantity_text=payload.quantity, proposed_total_minor=payload.proposed_total_minor,
         idempotency_key=key, predecessor_id=None, now=datetime.now(timezone.utc),
     )
-    db.add(offer)
-    db.flush()
-    db.add(ChatMarketplaceEvent(conversation_id=conversation.id, event_type="OFFER", offer_id=offer.id,
-                                created_at=offer.created_at))
-    conversation.updated_at = offer.created_at
     try:
+        db.add(offer)
+        db.flush()
+        db.add(ChatMarketplaceEvent(conversation_id=conversation.id, event_type="OFFER", offer_id=offer.id,
+                                    created_at=offer.created_at))
+        conversation.updated_at = offer.created_at
         db.commit()
     except IntegrityError:
         db.rollback()

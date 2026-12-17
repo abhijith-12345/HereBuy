@@ -77,6 +77,7 @@ import com.nearnest.data.remote.ChatListingEnquiry
 import com.nearnest.data.remote.ChatProductReply
 import com.nearnest.data.remote.containsHistory
 import com.nearnest.data.remote.ChatMessage
+import com.nearnest.data.remote.parseChatTime
 import com.nearnest.data.remote.ChatMessagePagination
 import com.nearnest.data.remote.ChatPublicKey
 import com.nearnest.data.remote.ChatAttachmentRequest
@@ -88,6 +89,7 @@ import com.nearnest.data.remote.MarketplaceEvent
 import com.nearnest.data.remote.MarketplaceOffer
 import com.nearnest.data.remote.MarketplaceOfferCreateRequest
 import com.nearnest.data.remote.MarketplaceMoney
+import com.nearnest.data.remote.pendingOffer
 import com.nearnest.data.remote.ProductReservation
 import com.nearnest.data.remote.PickupAppointment
 import com.nearnest.data.remote.SharedPickupLocation
@@ -1175,6 +1177,13 @@ class ChatScreen(
                 val eventsChanged = marketplaceEvents != events
                 showMarketplaceEvents(conversation.id, events)
                 val now = android.os.SystemClock.elapsedRealtime()
+                if (eventsChanged) {
+                    val updated = repository.getConversation(token, conversation.id)
+                    if (currentConversation?.id != conversation.id) return@launch
+                    currentConversation = updated
+                    updateConversationInInbox(updated)
+                    renderConversation()
+                }
                 if (eventsChanged || now >= nextPickupRefreshAt) {
                     refreshPickupState(token, conversation)
                     if (currentConversation?.id == conversation.id) {
@@ -1351,8 +1360,19 @@ class ChatScreen(
     }
 
     private fun updateUnreadCount() {
-        onUnreadCountChanged(conversations.sumOf { it.unreadCount })
+        onUnreadCountChanged(conversations.sumOf { visibleUnreadCount(it) })
     }
+
+    private fun clearedThroughKey(conversationId: String) = "cleared_through:${currentUser.id}:$conversationId"
+
+    private fun clearedThrough(conversationId: String): Long =
+        chatPreferences.getLong(clearedThroughKey(conversationId), Long.MIN_VALUE)
+
+    private fun ChatMessage.isCleared(cutoff: Long): Boolean =
+        cutoff != Long.MIN_VALUE && parseChatTime(createdAt) <= cutoff
+
+    private fun visibleUnreadCount(conversation: ChatConversation): Int =
+        if (conversation.latestMessage?.isCleared(clearedThrough(conversation.id)) == true) 0 else conversation.unreadCount
 
     private fun markDisplayedMessagesRead() {
         val token = accessToken ?: return
@@ -1538,11 +1558,14 @@ class ChatScreen(
                     ellipsize = android.text.TextUtils.TruncateAt.END
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
                 titleRow.addView(titleDetails, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(14) })
-                val time = conversation.latestMessage?.createdAt ?: conversation.updatedAt
-                titleRow.addView(label(formatInboxTime(time).lowercase(Locale.ROOT), 12f, MUTED),
-                    LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.TOP; topMargin = dp(4); marginStart = dp(8) })
-                if (conversation.unreadCount > 0) {
-                    titleRow.addView(label(if (conversation.unreadCount > 99) "99+" else conversation.unreadCount.toString(), 11f, WHITE, true).apply {
+                if (conversation.latestMessage?.isCleared(clearedThrough(conversation.id)) != true) {
+                    val time = conversation.latestMessage?.createdAt ?: conversation.updatedAt
+                    titleRow.addView(label(formatInboxTime(time).lowercase(Locale.ROOT), 12f, MUTED),
+                        LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.TOP; topMargin = dp(4); marginStart = dp(8) })
+                }
+                val unreadCount = visibleUnreadCount(conversation)
+                if (unreadCount > 0) {
+                    titleRow.addView(label(if (unreadCount > 99) "99+" else unreadCount.toString(), 11f, WHITE, true).apply {
                         gravity = Gravity.CENTER
                         minWidth = dp(22)
                         setPadding(dp(5), dp(4), dp(5), dp(4))
@@ -1645,7 +1668,7 @@ class ChatScreen(
             conversation.peerDisplayName,
             conversation.peerUsername,
             conversation.listingTitle,
-            latestPreviews[conversation.id]?.text,
+            visibleLatestPreview(conversation)?.text,
             conversation.listingEnquiries.joinToString(" ") { it.listingTitle }
         ).any { it.lowercase(Locale.ROOT).contains(query) } || conversation.id in localSearchMatches)
     }
@@ -1658,12 +1681,12 @@ class ChatScreen(
         localSearchJob = scope.launch {
             delay(180)
             val matches = conversations.filter { conversation ->
-                repository.hasLocalMessageMatch(currentUser.id, conversation.id, query)
+                repository.hasLocalMessageMatch(currentUser.id, conversation.id, query, clearedThrough(conversation.id))
             }.mapTo(mutableSetOf()) { it.id }
             if (searchQuery.trim() == query) {
                 localSearchMatches.clear()
                 localSearchMatches.addAll(matches)
-                renderConversationList()
+                if (currentConversation == null) renderConversationList()
             }
         }
     }
@@ -1683,11 +1706,15 @@ class ChatScreen(
             }
         }
 
+    private fun visibleLatestPreview(conversation: ChatConversation): DecryptedChatMessage? =
+        latestPreviews[conversation.id]?.takeUnless { it.message.isCleared(clearedThrough(conversation.id)) }
+
     private fun inboxPreview(conversation: ChatConversation): String {
         if (conversation.peerTyping) return "Typing\u2026"
         val latest = conversation.latestMessage ?: return "Start your enquiry"
+        if (latest.isCleared(clearedThrough(conversation.id))) return "Chat cleared"
         if (latest.payloadExpiredAt != null) return "Message expired before delivery"
-        val decrypted = latestPreviews[conversation.id]
+        val decrypted = visibleLatestPreview(conversation)
             ?: return if (conversation.unreadCount > 0) "New encrypted message" else "Encrypted message"
         val text = decrypted.text
         return when {
@@ -1753,6 +1780,26 @@ class ChatScreen(
                 true
             }
         menu.show()
+    }
+
+    private fun confirmClearChat(conversationId: String) {
+        AlertDialog.Builder(activity)
+            .setTitle("Clear chat on this device?")
+            .setMessage("This hides existing messages and photos on this device. Marketplace activity and messages waiting to send will still be visible.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Clear chat") { _, _ ->
+                val conversation = currentConversation?.takeIf { it.id == conversationId } ?: return@setPositiveButton
+                val latestInHistory = displayedMessages.maxOfOrNull { parseChatTime(it.message.createdAt) }
+                val latestInInbox = conversation.latestMessage?.createdAt?.let(::parseChatTime)
+                val cutoff = maxOf(latestInHistory ?: Long.MIN_VALUE, latestInInbox ?: Long.MIN_VALUE)
+                if (cutoff <= clearedThrough(conversationId)) return@setPositiveButton
+                chatPreferences.edit().putLong(clearedThroughKey(conversationId), cutoff).apply()
+                updateLocalMessageSearch(searchQuery)
+                updateUnreadCount()
+                forceScrollToLatest = true
+                renderMessageBubbles()
+            }
+            .show()
     }
 
     private fun openConversation(conversation: ChatConversation, productReply: ChatProductReply? = null) {
@@ -1879,7 +1926,8 @@ class ChatScreen(
         bar.setPadding(dp(8), dp(4), dp(8), dp(4))
         listingStrip?.setBackgroundColor(PRODUCT_BACKGROUND)
         val headerState = listOf(conversation, peerKeyChanged, peerKeyCheckUnavailable, peerKeysPending,
-            conversation.listingId?.let(listingCache::get), conversation.listingId?.let(thumbnailCache::get))
+            conversation.listingId?.let(listingCache::get), conversation.listingId?.let(thumbnailCache::get),
+            marketplaceEvents.pendingOffer() != null)
         if (renderedHeaderState != headerState || bar.childCount == 0) {
             renderedHeaderState = headerState
             bar.removeAllViews()
@@ -1957,6 +2005,7 @@ class ChatScreen(
                             }
                             true
                         }
+                        menu.add("Clear chat").setOnMenuItemClickListener { confirmClearChat(conversation.id); true }
                         menu.add("Back to messages").setOnMenuItemClickListener { handleBackPressed(); true }
                         show()
                     }
@@ -2198,7 +2247,8 @@ class ChatScreen(
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
         product.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         card.addView(product, LinearLayout.LayoutParams(0, -2, 1f))
-        if (status.lowercase() == "available") {
+        if (status.equals("available", ignoreCase = true) || status.equals("reserved", ignoreCase = true) ||
+            marketplaceEvents.pendingOffer() != null) {
             card.addView(actionChip("Offer") { showOfferSheet() }.apply {
                 textSize = 12f
                 background = outlined(Color.TRANSPARENT, dp(18), PRIMARY_EMERALD)
@@ -3281,7 +3331,10 @@ class ChatScreen(
         val pending = currentConversation?.let { conversation ->
             pendingMessages.filterKeys { conversation.containsHistory(it) }.values.flatten()
         }.orEmpty()
-        if (messagePagination.hasEarlier) {
+        val cutoff = conversationId?.let(::clearedThrough) ?: Long.MIN_VALUE
+        val visibleMessages = if (cutoff == Long.MIN_VALUE) displayedMessages
+            else displayedMessages.filterNot { it.message.isCleared(cutoff) }
+        if (hasVisibleEarlierMessages(cutoff)) {
             val state = listOf(conversationId, isLoadingEarlierMessages, earlierMessagesFailed)
             if (!reuseRow("earlier", state)) addRow("earlier", state,
                 actionChip(when {
@@ -3291,7 +3344,7 @@ class ChatScreen(
                 }) { loadEarlierMessages() }.apply { isEnabled = !isLoadingEarlierMessages },
                 LinearLayout.LayoutParams(-1, dp(42)))
         }
-        if (displayedMessages.isEmpty() && pending.isEmpty() && marketplaceEvents.isEmpty() && pickupAppointments.isEmpty() && pickupLocations.isEmpty() && currentConversation?.listingEnquiries.isNullOrEmpty()) {
+        if (visibleMessages.isEmpty() && pending.isEmpty() && marketplaceEvents.isEmpty() && transactions.isEmpty() && pickupAppointments.isEmpty() && pickupLocations.isEmpty() && currentConversation?.listingEnquiries.isNullOrEmpty()) {
             if (!reuseRow("empty", conversationId)) addRow("empty", conversationId, label("Your conversation starts here.\nMessages are end-to-end encrypted.", 13f, MUTED).apply {
                 gravity = Gravity.CENTER
                 setPadding(dp(24), dp(32), dp(24), dp(32))
@@ -3300,7 +3353,7 @@ class ChatScreen(
             forceScrollToLatest = false
             return
         }
-        val rows = displayedMessages.map { item ->
+        val rows = visibleMessages.map { item ->
             val own = item.message.senderId == currentUser.id
             val text = item.text
             BubbleMessage(
@@ -3892,7 +3945,30 @@ class ChatScreen(
         dialog.show()
     }
 
-    /** Loads authoritative stock and offer state before opening a business action sheet. */
+    private fun showPendingOffer(conversationId: String, offer: MarketplaceOffer) {
+        AlertDialog.Builder(activity)
+            .setTitle("Offer already pending")
+            .setMessage(if (offer.creatorId == currentUser.id) {
+                "You can view or withdraw your offer for ${offer.listingTitleSnapshot} before making another."
+            } else {
+                "You can view, accept, decline or counter the pending offer for ${offer.listingTitleSnapshot}."
+            })
+            .setNegativeButton("Close", null)
+            .setPositiveButton("View offer") { _, _ ->
+                if (currentConversation?.id == conversationId) {
+                    val target = timelineRows["item:offer:${offer.id}"]?.view
+                    messagesScroll?.post {
+                        if (target != null && currentConversation?.id == conversationId) {
+                            messagesScroll?.stopFollowingLatest()
+                            messagesScroll?.smoothScrollTo(0, (target.top - dp(8)).coerceAtLeast(0))
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    /** Loads authoritative offer state and stock before opening the action sheet. */
     private fun showOfferSheet(previousOffer: MarketplaceOffer? = null) {
         val conversation = currentConversation ?: return
         if (conversation.messagingBlocked) {
@@ -3926,31 +4002,41 @@ class ChatScreen(
         }
         scope.launch {
             try {
-                val listing = repository.getListing(token, listingId)
                 val events = repository.getMarketplaceEvents(token, conversation.id)
-                val freshConversation = repository.getConversation(token, conversation.id)
-                if (currentConversation?.id != conversation.id) return@launch
-                listingCache[listingId] = listing
+                if (currentConversation?.id != conversation.id || !loadingDialog.isShowing) return@launch
                 showMarketplaceEvents(conversation.id, events)
-                currentConversation = freshConversation
-                updateConversationInInbox(freshConversation)
-                val available = listing.availableQuantity.toBigDecimalOrNull() ?: BigDecimal.ZERO
-                if (listing.status != "available" || available <= BigDecimal.ZERO) {
-                    renderConversation()
-                    Toast.makeText(activity, "This listing has no available stock right now.", Toast.LENGTH_LONG).show()
-                    return@launch
-                }
-                val pending = events.mapNotNull { it.offer }.firstOrNull { it.listingId == listingId && it.status == "PENDING" && isTimestampFuture(it.expiresAt) }
+                val pending = events.pendingOffer()
                 if (previousOffer == null && pending != null) {
-                    renderConversation()
-                    Toast.makeText(activity, "There is already a pending offer in this conversation.", Toast.LENGTH_LONG).show()
+                    loadingDialog.dismiss()
+                    showPendingOffer(conversation.id, pending)
                     return@launch
                 }
                 val currentPrevious = previousOffer?.let { wanted -> events.mapNotNull { it.offer }.firstOrNull { it.id == wanted.id } }
                 if (previousOffer != null && (currentPrevious == null || currentPrevious.recipientId != currentUser.id ||
-                        currentPrevious.status != "PENDING" || !isTimestampFuture(currentPrevious.expiresAt))) {
-                    renderConversation()
+                        currentPrevious.status != "PENDING")) {
                     Toast.makeText(activity, "This offer is no longer available to counter.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                if (events.any { it.reservation?.let { hold -> hold.listingId == listingId && hold.status == "ACTIVE" } == true }) {
+                    Toast.makeText(activity, "Cancel the active reservation before starting another offer for this product.",
+                        Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                val listing = repository.getListing(token, listingId)
+                val freshConversation = repository.getConversation(token, conversation.id)
+                if (currentConversation?.id != conversation.id || !loadingDialog.isShowing) return@launch
+                listingCache[listingId] = listing
+                currentConversation = freshConversation
+                updateConversationInInbox(freshConversation)
+                renderConversation()
+                val available = listing.availableQuantity.toBigDecimalOrNull()
+                if (available == null || listing.status != "available" || available <= BigDecimal.ZERO) {
+                    val reason = when {
+                        available == null -> "Could not confirm available stock. Try again."
+                        available <= BigDecimal.ZERO -> "This listing has no available stock right now."
+                        else -> "This listing is no longer available for offers."
+                    }
+                    Toast.makeText(activity, reason, Toast.LENGTH_LONG).show()
                     return@launch
                 }
                 if (!thumbnailCache.containsKey(listingId)) {
@@ -4381,11 +4467,6 @@ class ChatScreen(
                 errorText.visibility = View.VISIBLE
                 return@setOnClickListener
             }
-            if (quantity > available) {
-                errorText.text = "Requested quantity exceeds the available stock."
-                errorText.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
             val proposedMinor = try {
                 MarketplaceMoney.majorToMinor(totalField.text.toString(), listing.currencyExponent)
             } catch (error: Exception) {
@@ -4424,11 +4505,6 @@ class ChatScreen(
             }
             scope.launch {
                 try {
-                    val fresh = repository.getListing(token, listing.id)
-                    val freshAvailable = fresh.availableQuantity.toBigDecimalOrNull() ?: BigDecimal.ZERO
-                    if (fresh.status != "available" || quantity > freshAvailable) {
-                        throw IllegalStateException("Available stock changed. Review the quantity and try again.")
-                    }
                     val request = MarketplaceOfferCreateRequest(idempotencyKey, quantityText, proposedMinor, listing.id)
                     val submitted = if (previousOffer == null) repository.createOffer(token, conversation.id, request)
                     else repository.counterOffer(token, previousOffer.conversationId, previousOffer.id, request)
@@ -4462,13 +4538,15 @@ class ChatScreen(
                         }
                         renderConversation()
                     }
-                    val staleState = error is IllegalStateException || (error as? ApiException)?.statusCode == 409
-                    if (staleState && activeOfferDialog?.isShowing == true) {
-                        activeOfferDialog?.dismiss()
-                        Toast.makeText(activity, "Offer or stock changed. Latest listing state loaded; reopen the offer sheet.", Toast.LENGTH_LONG).show()
-                        return@launch
+                    if ((error as? ApiException)?.statusCode == 409 && previousOffer == null) {
+                        val pending = latestEvents?.pendingOffer()
+                        if (pending != null && currentConversation?.id == conversation.id && submit.isAttachedToWindow) {
+                            activeOfferDialog?.dismiss()
+                            showPendingOffer(conversation.id, pending)
+                            return@launch
+                        }
                     }
-                    if (activeOfferDialog?.isShowing == true) {
+                    if (submit.isAttachedToWindow) {
                         submit.isEnabled = true
                         submit.text = submitLabel
                         errorText.text = error.localizedMessage ?: "Could not send the offer. Refresh and try again."
@@ -4827,9 +4905,16 @@ class ChatScreen(
         }
     }
 
+    private fun hasVisibleEarlierMessages(cutoff: Long): Boolean {
+        if (!messagePagination.hasEarlier) return false
+        if (cutoff == Long.MIN_VALUE) return true
+        val oldest = displayedMessages.firstOrNull { it.message.id == messagePagination.oldestMessageId }
+        return oldest?.message?.isCleared(cutoff) != true
+    }
+
     private fun loadEarlierMessages() {
         val conversation = currentConversation ?: return
-        if (!messagePagination.initialized || !messagePagination.hasEarlier || isLoadingEarlierMessages) return
+        if (!messagePagination.initialized || !hasVisibleEarlierMessages(clearedThrough(conversation.id)) || isLoadingEarlierMessages) return
         val first = messagePagination.oldestMessageId ?: return
         val token = accessToken ?: return
         val generation = messagePagination.generation

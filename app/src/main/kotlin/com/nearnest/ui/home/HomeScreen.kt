@@ -29,6 +29,7 @@ import com.nearnest.data.remote.ChatRepository
 import com.nearnest.data.remote.ListingAlertRepository
 import com.nearnest.data.remote.PushDeviceRepository
 import com.nearnest.ui.map.MapScreen
+import com.nearnest.ui.map.PreviewBounds
 import com.nearnest.ui.map.PickupLocationPicker
 import com.nearnest.ui.profile.ProfileScreen
 import com.nearnest.ui.sell.SellItemScreen
@@ -47,7 +48,7 @@ class HomeScreen(
     private val currentUser: ApiUser,
     private val onSignOut: () -> Unit = {}
 ) {
-    private val mapScreen = MapScreen(activity)
+    private val mapScreen = MapScreen(activity, currentUser.id)
     private val alertRepository = ListingAlertRepository(activity)
     private val pushDeviceRepository = PushDeviceRepository()
     private val chatRepository = ChatRepository(activity)
@@ -196,6 +197,9 @@ class HomeScreen(
             )
             activeSellScreen = screen
             activeSellView = screen.createView()
+            activeSellView?.setPadding(
+                contentLeftInset, contentTopInset, contentRightInset, maxOf(contentBottomInset, contentKeyboardInset)
+            )
             root.addView(activeSellView, FrameLayout.LayoutParams(-1, -1))
         }
         // Opens seller-owned listings, reusing and refreshing the screen if it is already open.
@@ -457,12 +461,25 @@ class HomeScreen(
 
             profileView.setPadding(0, topInset, 0, bottomInset)
             alertsView.setPadding(0, topInset, 0, bottomInset)
-            activeSellView?.setPadding(0, topInset, 0, bottomInset)
+            activeSellView?.setPadding(leftInset, topInset, rightInset, maxOf(bottomInset, contentKeyboardInset))
             activeMyListingsView?.setPadding(leftInset, topInset, rightInset, bottomInset)
             chatView?.setPadding(0, topInset, 0, chatBottomPadding(navigationBar))
 
             mapScreen.setBottomObstructionPx(bottomInset + dp(gpsBottomMarginDp))
             insets
+        }
+        root.viewTreeObserver.addOnGlobalLayoutListener {
+            if (mapContent.isShown) {
+                val gap = dp(8)
+                val bounds = PreviewBounds(
+                    contentLeftInset + gap, searchBar.bottom + gap,
+                    root.width - contentRightInset - gap, navigationBar.top - gap
+                )
+                val obstacles = listOf(mapSettingsButton, compassButton).map { button ->
+                    PreviewBounds(button.left - gap, button.top - gap, button.right + gap, button.bottom + gap)
+                }
+                mapScreen.setPreviewBounds(bounds, obstacles)
+            }
         }
 
         backAction = {

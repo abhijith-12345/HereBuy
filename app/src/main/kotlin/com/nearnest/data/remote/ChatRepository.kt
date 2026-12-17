@@ -29,6 +29,11 @@ import java.time.ZoneOffset
 import java.security.MessageDigest
 import java.util.UUID
 
+internal fun parseChatTime(value: String): Long = runCatching { Instant.parse(value).toEpochMilli() }
+    .recoverCatching { OffsetDateTime.parse(value).toInstant().toEpochMilli() }
+    .recoverCatching { LocalDateTime.parse(value).toInstant(ZoneOffset.UTC).toEpochMilli() }
+    .getOrElse { 0L }
+
 /** Chat API plus client-side encryption, signing, and decryption. */
 class ChatRepository(context: Context) {
     var inventoryRevision: String? = null
@@ -46,11 +51,6 @@ class ChatRepository(context: Context) {
 
     private fun accountHash(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-
-    private fun parseChatTime(value: String): Long = runCatching { Instant.parse(value).toEpochMilli() }
-        .recoverCatching { OffsetDateTime.parse(value).toInstant().toEpochMilli() }
-        .recoverCatching { LocalDateTime.parse(value).toInstant(ZoneOffset.UTC).toEpochMilli() }
-        .getOrElse { 0L }
 
     private companion object {
         const val MAX_LOCAL_HISTORY = 20_000
@@ -109,8 +109,10 @@ class ChatRepository(context: Context) {
         database(userId).chatDao().getSyncMetadata(userId, conversationId)?.historyMigrationComplete == true
     }
 
-    suspend fun hasLocalMessageMatch(userId: String, conversationId: String, query: String): Boolean = withContext(Dispatchers.IO) {
-        database(userId).chatDao().hasMessageMatch(userId, conversationId, query)
+    suspend fun hasLocalMessageMatch(
+        userId: String, conversationId: String, query: String, afterMillis: Long = Long.MIN_VALUE
+    ): Boolean = withContext(Dispatchers.IO) {
+        database(userId).chatDao().hasMessageMatch(userId, conversationId, query, afterMillis)
     }
 
     fun observeLocalMessages(userId: String, conversationId: String): Flow<List<DecryptedChatMessage>> =

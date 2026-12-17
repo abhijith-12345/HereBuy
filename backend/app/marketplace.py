@@ -34,6 +34,8 @@ def expire_due_marketplace_records(
     )
     if conversation_id:
         offers_query = offers_query.where(ChatMarketplaceOffer.conversation_id == conversation_id)
+    elif listing_id:
+        offers_query = offers_query.where(ChatMarketplaceOffer.listing_id == listing_id)
     for offer in db.scalars(offers_query).all():
         result = db.execute(update(ChatMarketplaceOffer).where(
             ChatMarketplaceOffer.id == offer.id,

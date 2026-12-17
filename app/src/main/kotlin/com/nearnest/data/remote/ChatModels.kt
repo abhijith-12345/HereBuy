@@ -260,6 +260,10 @@ data class MarketplaceEvent(
 @Serializable
 data class MarketplaceEventsResponse(val events: List<MarketplaceEvent>)
 
+/** The marketplace event endpoint returns the current offer state for the whole chat thread. */
+internal fun List<MarketplaceEvent>.pendingOffer(): MarketplaceOffer? =
+    asReversed().firstNotNullOfOrNull { event -> event.offer?.takeIf { it.status == "PENDING" } }
+
 
 @Serializable
 data class EncryptedChatEnvelope(

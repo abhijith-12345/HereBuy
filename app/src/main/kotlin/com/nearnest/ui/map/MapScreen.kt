@@ -13,14 +13,17 @@ import java.text.NumberFormat
 import java.util.Locale
 import android.content.pm.PackageManager
 import android.location.Location
-import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.util.LruCache
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.TextView
 import com.nearnest.R
 import com.nearnest.data.remote.ApiClientProvider
@@ -33,8 +36,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.maplibre.android.annotations.Marker
-import org.maplibre.android.annotations.MarkerOptions
+import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -50,7 +52,7 @@ import org.maplibre.android.location.modes.CameraMode
 import org.maplibre.android.location.modes.RenderMode
 
 /** Owns the map view, map style, camera, loading state, and MapView lifecycle. */
-class MapScreen(private val activity: Activity) {
+class MapScreen(private val activity: Activity, private val currentUserId: String) {
     private val compactControls = activity.resources.configuration.screenHeightDp < 500 ||
         activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     private val locationButtonSizeDp = if (compactControls) 42 else 48
@@ -67,9 +69,16 @@ class MapScreen(private val activity: Activity) {
     private val listingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var viewportJob: Job? = null
     private var cameraListenersAttached = false
-    private val listingMarkers = mutableMapOf<Marker, NearbyListing>()
     private lateinit var mapRoot: FrameLayout
-    private var listingCard: View? = null
+    private lateinit var markers: MarketplaceMarkers
+    private var listingCard: ListingMapPreview? = null
+    private var closingCard: ListingMapPreview? = null
+    private var cardPhotoJob: Job? = null
+    private var popupBounds: PreviewBounds? = null
+    private var popupObstacles = emptyList<PreviewBounds>()
+    private val thumbnails = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
     private var selectedListing: NearbyListing? = null
     private var detailsListingId: String? = null
     private var detailsAvailability: TextView? = null
@@ -87,6 +96,9 @@ class MapScreen(private val activity: Activity) {
         mapView = MapView(activity)
         mapView.onCreate(savedInstanceState)
         root.addView(mapView, FrameLayout.LayoutParams(-1, -1))
+        markers = MarketplaceMarkers(activity)
+        root.addView(markers, FrameLayout.LayoutParams(-1, -1))
+        markers.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateMarkerPositions() }
 
         mapStatus = TextView(activity).apply {
             text = "Loading map..."
@@ -151,20 +163,15 @@ class MapScreen(private val activity: Activity) {
         mapView.getMapAsync { map ->
             this.map = map
             map.uiSettings.isCompassEnabled = false
-            map.setOnMarkerClickListener { marker ->
-                val listing = listingMarkers[marker]
-                if (listing == null) false else {
-                    showListingCard(listing, marker.position)
-                    true
-                }
-            }
             if (!cameraListenersAttached) {
-                map.addOnMapClickListener {
-                    dismissListingCard()
-                    false
+                map.addOnMapClickListener { coordinate ->
+                    val listing = markers.listingAt(map.projection.toScreenLocation(coordinate))
+                    if (listing == null) dismissListingCard()
+                    else if (selectedListing?.id != listing.id) showListingCard(listing)
+                    listing != null
                 }
                 map.addOnCameraMoveListener {
-                    dismissListingCard()
+                    updateMarkerPositions()
                     viewportJob?.cancel()
                     onMapBearingChanged?.invoke(map.cameraPosition.bearing.toFloat())
                 }
@@ -286,13 +293,13 @@ class MapScreen(private val activity: Activity) {
                     centerLatitude = center.latitude,
                     centerLongitude = center.longitude
                 )
-                val activeMap = map ?: return@launch
-                listingMarkers.keys.forEach(activeMap::removeMarker)
-                listingMarkers.clear()
+                markers.setListings(listings)
                 selectedListing?.let { previous ->
                     val latest = listings.firstOrNull { it.id == previous.id }
-                    if (latest == null) dismissListingCard()
-                    else if (latest != previous) showListingCard(latest, LatLng(latest.latitude, latest.longitude))
+                    if (latest == null || !latest.canShowMarketplaceMarker()) dismissListingCard()
+                    else if (latest.copy(distanceMeters = previous.distanceMeters) != previous) {
+                        showListingCard(latest, animateOpening = false)
+                    }
                 }
                 detailsListingId?.let { id ->
                     val latest = listings.firstOrNull { it.id == id }
@@ -301,14 +308,10 @@ class MapScreen(private val activity: Activity) {
                         latest.status == "reserved" -> "Fully reserved"
                         else -> "${MarketplaceMoney.formatQuantity(latest.availableQuantity, latest.quantityUnit)} available"
                     }
-                    detailsEnquire?.isEnabled = latest != null
+                    detailsEnquire?.isEnabled = latest?.canShowMarketplaceMarker() == true
                 }
-                listings.forEach { listing ->
-                    val marker = activeMap.addMarker(
-                        MarkerOptions().position(LatLng(listing.latitude, listing.longitude))
-                    )
-                    listingMarkers[marker] = listing
-                }
+                updateMarkerPositions()
+                mapStatus.visibility = View.GONE
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 mapStatus.visibility = View.VISIBLE
@@ -318,23 +321,119 @@ class MapScreen(private val activity: Activity) {
         }
     }
 
-    private fun dismissListingCard() {
-        listingCard?.let(mapRoot::removeView)
-        listingCard = null
-        selectedListing = null
+    private fun updateMarkerPositions() {
+        val currentMap = map ?: return
+        markers.project(currentMap.projection, currentMap.cameraPosition.zoom)
+        positionListingCard()
     }
 
-    private fun showListingCard(listing: NearbyListing, position: LatLng) {
-        dismissListingCard()
+    /** Receives the safe map area and the floating controls from the Home layout. */
+    internal fun setPreviewBounds(bounds: PreviewBounds, obstacles: List<PreviewBounds>) {
+        val gap = dp(8)
+        val location = myLocationButton?.let {
+            PreviewBounds(it.left - gap, it.top - gap, it.right + gap, it.bottom + gap)
+        }
+        val nextObstacles = if (location == null) obstacles else obstacles + location
+        if (popupBounds == bounds && popupObstacles == nextObstacles) return
+        popupBounds = bounds
+        popupObstacles = nextObstacles
+        positionListingCard()
+    }
+
+    private fun positionListingCard() {
+        val card = listingCard ?: return
+        val listing = selectedListing ?: return
+        val projection = map?.projection ?: return
+        val bounds = popupBounds ?: return
+        val pin = projection.toScreenLocation(LatLng(listing.latitude, listing.longitude))
+        val x = pin.x.toInt()
+        val y = pin.y.toInt()
+        val pinHeight = dp(46)
+        val belowGap = dp(4)
+        val width = minOf(dp(310), bounds.right - bounds.left)
+        val availableHeight = maxOf(y - pinHeight - bounds.top, bounds.bottom - y - belowGap)
+        if (width < dp(160) || availableHeight < dp(88) ||
+            x !in bounds.left..bounds.right || y !in bounds.top..bounds.bottom
+        ) {
+            card.visibility = View.INVISIBLE
+            return
+        }
+        fun measureAndPlace(candidateWidth: Int, heightLimit: Int): ListingPreviewPlacement? {
+            card.heightLimit = heightLimit
+            card.measure(
+                View.MeasureSpec.makeMeasureSpec(candidateWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(heightLimit, View.MeasureSpec.AT_MOST)
+            )
+            return placeListingPreview(
+                x, y, candidateWidth, card.measuredHeight, bounds, popupObstacles, pinHeight, 0, belowGap
+            )
+        }
+        val narrowerWidth = (width - dp(48)).coerceAtLeast(dp(160))
+        val placement = measureAndPlace(width, availableHeight)
+            ?: measureAndPlace(narrowerWidth, availableHeight)
+            ?: measureAndPlace(width, minOf(dp(112), availableHeight))
+        if (placement == null) {
+            card.visibility = View.INVISIBLE
+            return
+        }
+        val params = card.layoutParams
+        if (params.width != card.measuredWidth || params.height != card.measuredHeight) {
+            params.width = card.measuredWidth
+            params.height = card.measuredHeight
+            card.layoutParams = params
+        }
+        card.moveTo(placement)
+        card.visibility = View.VISIBLE
+    }
+
+    private fun dismissListingCard(animated: Boolean = true) {
+        val card = listingCard
+        listingCard = null
+        selectedListing = null
+        markers.select(null)
+        cardPhotoJob?.cancel()
+        cardPhotoJob = null
+        closingCard?.let {
+            it.animate().cancel()
+            mapRoot.removeView(it)
+        }
+        closingCard = null
+        if (card == null) return
+        card.finishOpening()
+        card.animate().cancel()
+        if (!animated || !card.isShown || !activity.mapAnimationsEnabled()) {
+            mapRoot.removeView(card)
+            return
+        }
+        closingCard = card
+        // Remove the exiting card from hit testing immediately while it fades out.
+        card.descendantFocusability = FrameLayout.FOCUS_BLOCK_DESCENDANTS
+        card.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        fun disableClicks(view: View) {
+            view.isClickable = false
+            if (view is android.view.ViewGroup) {
+                for (index in 0 until view.childCount) disableClicks(view.getChildAt(index))
+            }
+        }
+        disableClicks(card)
+        card.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).setDuration(150).withEndAction {
+            mapRoot.removeView(card)
+            if (closingCard === card) closingCard = null
+        }.start()
+    }
+
+    private fun showListingCard(listing: NearbyListing, animateOpening: Boolean = true) {
+        if (selectedListing?.id != listing.id) dismissListingCard(animated = false)
+        else {
+            cardPhotoJob?.cancel()
+            listingCard?.let { mapRoot.removeView(it) }
+        }
         selectedListing = listing
+        markers.select(listing.id)
         val price = MarketplaceMoney.formatMinor(
             listing.effectivePriceMinorUnits, listing.currencyCode, listing.currencyExponent, listingFormat
-        ) + "/${listing.quantityUnit}"
-        val availability = when (listing.status.lowercase()) {
-            "reserved" -> "Reserved"
-            "unavailable" -> "Currently unavailable"
-            else -> "${MarketplaceMoney.formatQuantity(listing.availableQuantity, listing.quantityUnit)} available"
-        }
+        ) + " / ${listing.quantityUnit}"
+        val availability = "${MarketplaceMoney.formatQuantity(listing.availableQuantity, listing.quantityUnit)} available"
         val distance = currentUserLocation()?.let { user ->
             val meters = FloatArray(1)
             Location.distanceBetween(user.latitude, user.longitude, listing.latitude, listing.longitude, meters)
@@ -342,76 +441,70 @@ class MapScreen(private val activity: Activity) {
                 maximumFractionDigits = 1
             }.format(meters[0] / 1_000.0) + " km away"
         }
-        val details = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(TextView(activity).apply {
-                text = listing.title
-                textSize = 17f
-                setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
-                typeface = Typeface.DEFAULT_BOLD
-                maxLines = 2
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            })
-            addView(TextView(activity).apply {
-                text = price
-                textSize = 16f
-                setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
-                typeface = Typeface.DEFAULT_BOLD
-            })
-            addView(TextView(activity).apply {
-                text = availability
-                textSize = 12f
-                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
-            })
-            if (distance != null) {
-                addView(TextView(activity).apply {
-                    text = distance
-                    textSize = 13f
-                    setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
-                })
+        val card = ListingMapPreview(
+            activity, listing, price, availability, distance, listing.sellerId != currentUserId,
+            onClose = { dismissListingCard() },
+            onView = {
+                dismissListingCard()
+                showListingDetails(listing, price, distance)
+            },
+            onEnquire = {
+                dismissListingCard()
+                onStartChatWithSeller?.invoke(listing.sellerId, listing.id)
             }
-        }
-        val card = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(8), dp(6))
-            elevation = dp(8).toFloat()
-            isClickable = true
-            background = GradientDrawable().apply {
-                setColor(activity.getColor(com.nearnest.R.color.hb_composer_background))
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
-            }
-            addView(details, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(Button(activity).apply {
-                text = "View"
-                isAllCaps = false
-                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_on_primary))
-                minHeight = dp(48)
-                background = android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_primary_ripple)),
-                    GradientDrawable().apply {
-                        setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
-                        cornerRadius = dp(24).toFloat()
-                    },
-                    null
-                )
-                setOnClickListener { showListingDetails(listing, price, distance) }
-            }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
-        }
-        val pin = map?.projection?.toScreenLocation(position) ?: return
-        val width = minOf(dp(232), mapRoot.width - dp(16))
-        if (width <= 0) return
-        card.measure(
-            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
         listingCard = card
-        mapRoot.addView(card, FrameLayout.LayoutParams(width, -2, Gravity.TOP or Gravity.LEFT).apply {
-            leftMargin = (pin.x.toInt() - width / 2).coerceIn(dp(8), mapRoot.width - width - dp(8))
-            topMargin = (pin.y.toInt() - dp(36) - card.measuredHeight).coerceAtLeast(dp(8))
-        })
+        mapRoot.addView(card, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.LEFT))
+        positionListingCard()
+        if (animateOpening && card.visibility == View.VISIBLE) card.open()
+        if (listing.photoUrls.isNotEmpty()) {
+            cardPhotoJob = listingsScope.launch {
+                for (source in listing.photoUrls) {
+                    val cached = thumbnails.get(source)
+                    val bitmap = cached ?: withContext(Dispatchers.IO) { loadListingImage(source, dp(80)) }
+                    if (bitmap != null) {
+                        if (cached == null) thumbnails.put(source, bitmap)
+                        card.thumbnail.setPadding(0, 0, 0, 0)
+                        card.thumbnail.scaleType = ImageView.ScaleType.CENTER_CROP
+                        card.thumbnail.setImageBitmap(bitmap)
+                        break
+                    }
+                }
+            }
+        }
     }
+
+    private fun loadListingImage(source: String, thumbnailSize: Int? = null): Bitmap? = runCatching {
+        val options = BitmapFactory.Options()
+        fun decode(stream: java.io.InputStream): Bitmap? {
+            if (thumbnailSize != null) {
+                val buffered = stream.buffered()
+                buffered.mark(512 * 1024)
+                options.inJustDecodeBounds = true
+                BitmapFactory.decodeStream(buffered, null, options)
+                buffered.reset()
+                options.inJustDecodeBounds = false
+                while (minOf(options.outWidth, options.outHeight) / (options.inSampleSize.coerceAtLeast(1) * 2) >= thumbnailSize) {
+                    options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+                }
+                return BitmapFactory.decodeStream(buffered, null, options)
+            }
+            return BitmapFactory.decodeStream(stream, null, options)
+        }
+        when {
+            source.startsWith("data:image/jpeg;base64,") ->
+                android.util.Base64.decode(source.substringAfter(','), android.util.Base64.DEFAULT)
+                    .inputStream().use(::decode)
+            source.startsWith("https://", ignoreCase = true) -> {
+                val connection = java.net.URI(source).toURL().openConnection().apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                }
+                connection.getInputStream().use(::decode)
+            }
+            else -> null
+        }
+    }.getOrNull()
 
     private fun showListingDetails(listing: NearbyListing, price: String, distance: String?) {
         val content = LinearLayout(activity).apply {
@@ -450,16 +543,16 @@ class MapScreen(private val activity: Activity) {
             })
             source to preview
         }
-        val dialog = AlertDialog.Builder(activity)
+        val dialogBuilder = AlertDialog.Builder(activity)
             .setTitle(listing.title)
             .setView(android.widget.ScrollView(activity).apply { addView(content) })
             .setNegativeButton("Close", null)
-            .setPositiveButton("Enquire", null)
-            .create()
+        val canEnquire = listing.sellerId != currentUserId
+        if (canEnquire) dialogBuilder.setPositiveButton("Enquire", null)
+        val dialog = dialogBuilder.create()
         dialog.show()
-        detailsEnquire = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
-            isEnabled = true
+        detailsEnquire = dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+            isEnabled = listing.canShowMarketplaceMarker()
             contentDescription = "Enquire with seller"
             setOnClickListener {
                 dialog.dismiss()
@@ -468,24 +561,7 @@ class MapScreen(private val activity: Activity) {
         }
         val photoJob = listingsScope.launch {
             for ((source, preview) in photos) {
-                val bitmap = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    runCatching {
-                        when {
-                            source.startsWith("data:image/jpeg;base64,") -> {
-                                val bytes = android.util.Base64.decode(source.substringAfter(','), android.util.Base64.DEFAULT)
-                                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            }
-                            source.startsWith("https://", ignoreCase = true) -> {
-                                val connection = java.net.URI(source).toURL().openConnection().apply {
-                                    connectTimeout = 5000
-                                    readTimeout = 5000
-                                }
-                                connection.getInputStream().use { android.graphics.BitmapFactory.decodeStream(it) }
-                            }
-                            else -> null
-                        }
-                    }.getOrNull()
-                }
+                val bitmap = withContext(Dispatchers.IO) { loadListingImage(source) }
                 if (bitmap != null) {
                     preview.setImageBitmap(bitmap)
                 } else {
@@ -552,17 +628,27 @@ class MapScreen(private val activity: Activity) {
     /** Forwards Android start lifecycle to owned map views. */
     fun onStart() = mapView.onStart()
     /** Resumes owned map views and location updates. */
-    fun onResume() { mapView.onResume(); loadListingsInViewport() }
+    fun onResume() {
+        mapView.onResume()
+        markers.setResumed(true)
+        loadListingsInViewport()
+    }
     /** Pauses owned map views and location updates. */
-    fun onPause() = mapView.onPause()
+    fun onPause() {
+        markers.setResumed(false)
+        listingCard?.finishOpening()
+        mapView.onPause()
+    }
     /** Stops owned map views and location updates. */
     fun onStop() = mapView.onStop()
     /** Forwards Android low-memory notification to the map view. */
     fun onLowMemory() = mapView.onLowMemory()
     /** Releases resources and cancels work owned by this screen. */
     fun onDestroy() {
+        dismissListingCard(animated = false)
         viewportJob?.cancel()
         listingsScope.cancel()
+        thumbnails.evictAll()
         mapView.onDestroy()
     }
     /** Saves state needed to restore the current view. */

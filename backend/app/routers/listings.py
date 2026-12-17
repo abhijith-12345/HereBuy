@@ -13,6 +13,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import ChatMarketplaceOffer, Listing, PushDevice, User, InventoryRestock
 from app.inventory import listing_public, parse_quantity, price_to_minor_units
+from app.marketplace import expire_due_marketplace_records, notify_marketplace_changes
 from app.push_notifications import notify_nearby_users
 from app.schemas import ChatRequest, QuantityText, ListingAlertsResponse, ListingCreate, ListingPublic, ListingUpdate, NearbyListing, ReservationPrivatePickupPoint
 
@@ -194,6 +195,11 @@ def get_listing(
     listing = db.get(Listing, listing_id)
     if listing is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Listing not found")
+    changes = expire_due_marketplace_records(db, listing_id=listing_id)
+    if changes:
+        db.commit()
+        notify_marketplace_changes(db, changes)
+        db.refresh(listing)
     return listing_public(listing, private=listing.seller_id == user.id)
 
 
