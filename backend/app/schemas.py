@@ -256,6 +256,17 @@ class ChatMessagePublic(BaseModel):
     created_at: datetime
     delivered_at: datetime | None = None
     read_at: datetime | None = None
+    payload_available: bool
+    payload_expired_at: datetime | None = None
+
+
+class ChatDeliveryAcknowledgement(ChatRequest):
+    durable_local_storage: bool
+
+
+class ChatDeliveryBatchAcknowledgement(ChatRequest):
+    durable_local_storage: bool
+    message_ids: list[str] = Field(min_length=1, max_length=100)
 
 
 class ChatMessagesResponse(BaseModel):
@@ -298,6 +309,8 @@ class ChatAttachmentPublic(BaseModel):
     ciphertext: str
     signature: str
     created_at: datetime
+    payload_available: bool
+    payload_expired_at: datetime | None = None
 
 
 class ChatPresenceSessionRequest(ChatRequest):
@@ -363,7 +376,7 @@ class ProductReservationPublic(BaseModel):
     agreed_total_minor: int
     currency_code: str
     currency_exponent: int
-    status: Literal["ACTIVE", "CANCELLED", "EXPIRED"]
+    status: Literal["ACTIVE", "FULFILLED", "CANCELLED", "EXPIRED"]
     created_at: datetime
     expires_at: datetime
     cancelled_at: datetime | None
@@ -486,8 +499,15 @@ class ChatBlockRequest(ChatRequest):
     blocked: bool
 
 
+class ChatReportEvidence(ChatRequest):
+    message_id: str = Field(min_length=36, max_length=36)
+    text: str = Field(max_length=4_000)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=6)
+
+
 class ChatReportRequest(ChatRequest):
     reason: Literal["spam", "harassment", "fraud", "unsafe_listing", "other"]
+    evidence: list[ChatReportEvidence] = Field(default_factory=list, max_length=3)
 
 
 ChatConversationPublic.model_rebuild()

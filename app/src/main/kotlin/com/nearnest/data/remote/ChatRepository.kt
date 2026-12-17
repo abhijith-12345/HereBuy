@@ -13,9 +13,20 @@ import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.security.MessageDigest
 import java.util.UUID
 
 /** Chat API plus client-side encryption, signing, and decryption. */
@@ -24,11 +35,271 @@ class ChatRepository(context: Context) {
         private set
     class RecipientKeysUnavailableException : Exception("Waiting for secure delivery")
     private val crypto = ChatCryptoManager(context.applicationContext)
+    private val appContext = context.applicationContext
     private val identityMutex = Mutex()
     private val historyCacheMutex = Mutex()
     private val historyCache = ChatHistoryCache(java.io.File(context.applicationContext.noBackupFilesDir, "chat-history"),
         crypto::protectLocalData, crypto::unprotectLocalData)
     private val trustedKeys = context.applicationContext.getSharedPreferences("herebuy_chat_trusted_keys", Context.MODE_PRIVATE)
+
+    private fun database(userId: String) = ChatLocalDatabaseProvider.get(appContext, userId, crypto)
+
+    private fun accountHash(value: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
+    private fun parseChatTime(value: String): Long = runCatching { Instant.parse(value).toEpochMilli() }
+        .recoverCatching { OffsetDateTime.parse(value).toInstant().toEpochMilli() }
+        .recoverCatching { LocalDateTime.parse(value).toInstant(ZoneOffset.UTC).toEpochMilli() }
+        .getOrElse { 0L }
+
+    private companion object {
+        const val MAX_LOCAL_HISTORY = 20_000
+        val localJson = Json { ignoreUnknownKeys = true; isLenient = true }
+    }
+
+    suspend fun loadLocalMessages(userId: String, conversation: ChatConversation): List<DecryptedChatMessage> =
+        withContext(Dispatchers.IO) {
+            database(userId).chatDao().latestMessages(userId, conversation.id, MAX_LOCAL_HISTORY)
+                .asReversed().map { row ->
+                    runCatching { localJson.decodeFromString<DecryptedChatMessage>(row.payloadJson) }
+                        .getOrElse { throw ChatCryptoManager.ChatCryptoException("Saved chat history could not be read.") }
+                }
+        }
+
+    suspend fun loadLocalConversations(userId: String): List<ChatConversation> = withContext(Dispatchers.IO) {
+        database(userId).chatDao().getConversations(userId).map { row ->
+            runCatching { localJson.decodeFromString<ChatConversation>(row.metadataJson) }
+                .getOrElse { throw ChatCryptoManager.ChatCryptoException("Saved chat list could not be read.") }
+        }
+    }
+
+    suspend fun latestLocalMessage(userId: String, conversationId: String): DecryptedChatMessage? = withContext(Dispatchers.IO) {
+        database(userId).chatDao().latestMessage(userId, conversationId)?.let { row ->
+            runCatching { localJson.decodeFromString<DecryptedChatMessage>(row.payloadJson) }
+                .getOrElse { throw ChatCryptoManager.ChatCryptoException("Saved chat history could not be read.") }
+        }
+    }
+
+    suspend fun updateLocalDeliveryStates(userId: String, messages: List<ChatMessage>) = withContext(Dispatchers.IO) {
+        val dao = database(userId).chatDao()
+        for (remote in messages.distinctBy { it.id }) {
+            val row = dao.getMessage(userId, remote.id) ?: continue
+            val local = runCatching { localJson.decodeFromString<DecryptedChatMessage>(row.payloadJson) }
+                .getOrElse { throw ChatCryptoManager.ChatCryptoException("Saved chat history could not be read.") }
+            val updatedMessage = local.message.copy(
+                deliveredAt = remote.deliveredAt,
+                readAt = remote.readAt,
+                payloadAvailable = remote.payloadAvailable,
+                payloadExpiredAt = remote.payloadExpiredAt
+            )
+            val deliveryState = when {
+                remote.payloadExpiredAt != null -> "EXPIRED"
+                remote.readAt != null -> "READ"
+                remote.deliveredAt != null -> "DELIVERED"
+                local.message.senderId == userId -> "SENT"
+                else -> "DELIVERED_LOCAL"
+            }
+            dao.putMessages(listOf(row.copy(deliveryState = deliveryState,
+                payloadJson = localJson.encodeToString(local.copy(message = updatedMessage)))))
+        }
+    }
+
+    suspend fun localHistoryMigrationComplete(userId: String, conversationId: String): Boolean = withContext(Dispatchers.IO) {
+        database(userId).chatDao().getSyncMetadata(userId, conversationId)?.historyMigrationComplete == true
+    }
+
+    suspend fun hasLocalMessageMatch(userId: String, conversationId: String, query: String): Boolean = withContext(Dispatchers.IO) {
+        database(userId).chatDao().hasMessageMatch(userId, conversationId, query)
+    }
+
+    fun observeLocalMessages(userId: String, conversationId: String): Flow<List<DecryptedChatMessage>> =
+        database(userId).chatDao().observeMessages(userId, conversationId).map { rows ->
+            rows.map { row ->
+                runCatching { localJson.decodeFromString<DecryptedChatMessage>(row.payloadJson) }
+                    .getOrElse { throw ChatCryptoManager.ChatCryptoException("Saved chat history could not be read.") }
+            }
+        }
+
+    /** Atomically commits verified plaintext history before the caller sends delivery acknowledgements. */
+    suspend fun persistLocalMessages(
+        userId: String,
+        conversation: ChatConversation,
+        messages: List<DecryptedChatMessage>,
+        migrationComplete: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        val valid = messages.filter { item ->
+            item.text != null && !item.verificationFailed && !item.untrustedIdentity &&
+                conversation.containsHistory(item.message.conversationId) &&
+                ((item.message.senderId == userId && item.message.recipientId == conversation.peerId) ||
+                    (item.message.senderId == conversation.peerId && item.message.recipientId == userId))
+        }.distinctBy { it.message.id }
+        val rows = valid.map { item ->
+            val message = item.message
+            LocalChatMessage(
+                accountId = userId,
+                messageId = message.id,
+                // Legacy enquiry IDs are folded into one local thread; the signed wire ID stays in payloadJson.
+                conversationId = conversation.id,
+                senderId = message.senderId,
+                recipientId = message.recipientId,
+                createdAtMillis = parseChatTime(message.createdAt),
+                deliveryState = when {
+                    message.readAt != null -> "READ"
+                    message.deliveredAt != null -> "DELIVERED"
+                    message.senderId == userId -> "SENT"
+                    else -> "DELIVERED_LOCAL"
+                },
+                payloadJson = localJson.encodeToString(item)
+            )
+        }
+        val latest = valid.maxByOrNull { parseChatTime(it.message.createdAt) }
+        val oldest = valid.minByOrNull { parseChatTime(it.message.createdAt) }
+        val dao = database(userId).chatDao()
+        val wasMigrated = dao.getSyncMetadata(userId, conversation.id)?.historyMigrationComplete == true
+        dao.persistHistory(
+            LocalChatConversation(
+                accountId = userId,
+                conversationId = conversation.id,
+                activityAtMillis = latest?.let { parseChatTime(it.message.createdAt) } ?: System.currentTimeMillis(),
+                metadataJson = localJson.encodeToString(conversation)
+            ),
+            rows,
+            emptyList(),
+            LocalChatSyncMetadata(
+                accountId = userId,
+                conversationId = conversation.id,
+                newestMessageId = latest?.message?.id,
+                oldestMessageId = oldest?.message?.id,
+                historyMigrationComplete = migrationComplete || wasMigrated
+            )
+        )
+    }
+
+    suspend fun saveLocalDraft(userId: String, conversationId: String, draftJson: String) = withContext(Dispatchers.IO) {
+        database(userId).chatDao().putDraft(LocalChatDraft(userId, conversationId, System.currentTimeMillis(), draftJson))
+    }
+
+    suspend fun saveLocalPending(userId: String, messageId: String, conversationId: String, retryAt: Long, payloadJson: String) =
+        withContext(Dispatchers.IO) {
+            database(userId).chatDao().putPending(LocalPendingOutgoing(userId, messageId, conversationId, retryAt, payloadJson))
+        }
+
+    suspend fun removeLocalPending(userId: String, messageId: String) = withContext(Dispatchers.IO) {
+        database(userId).chatDao().removePending(userId, messageId)
+    }
+
+    suspend fun localPendingIds(userId: String): List<String> = withContext(Dispatchers.IO) {
+        database(userId).chatDao().pendingIds(userId)
+    }
+
+    suspend fun loadLocalPending(userId: String): List<LocalPendingOutgoing> = withContext(Dispatchers.IO) {
+        database(userId).chatDao().getPending(userId)
+    }
+
+    suspend fun loadLocalDrafts(userId: String): List<LocalChatDraft> = withContext(Dispatchers.IO) {
+        database(userId).chatDao().getDrafts(userId)
+    }
+
+    suspend fun localDraftConversationIds(userId: String): List<String> = withContext(Dispatchers.IO) {
+        database(userId).chatDao().draftConversationIds(userId)
+    }
+
+    suspend fun removeLocalDraft(userId: String, conversationId: String) = withContext(Dispatchers.IO) {
+        database(userId).chatDao().removeDraft(userId, conversationId)
+    }
+
+    suspend fun persistOutgoingLocally(
+        userId: String, conversation: ChatConversation, prepared: PreparedChatMessage, text: String,
+        productReply: ChatProductReply?, createdAt: String
+    ) {
+        val request = prepared.request
+        val message = ChatMessage(
+            id = request.id,
+            conversationId = prepared.conversationId,
+            senderId = userId,
+            recipientId = request.recipientId,
+            senderKeyVersion = request.senderKeyVersion,
+            recipientKeyVersion = request.recipientKeyVersion,
+            attachmentIds = request.attachmentIds,
+            ciphertextForSender = request.ciphertextForSender,
+            ciphertextForRecipient = request.ciphertextForRecipient,
+            signature = request.signature,
+            createdAt = createdAt
+        )
+        persistLocalMessages(userId, conversation, listOf(
+            DecryptedChatMessage(message, text, attachmentIds = request.attachmentIds, productReply = productReply)
+        ))
+        withContext(Dispatchers.IO) { database(userId).chatDao().setDeliveryState(userId, request.id, "SENDING") }
+    }
+
+    suspend fun acknowledgeStoredMessage(token: String, conversationId: String, messageId: String) {
+        val response = ApiClientProvider.client.post(
+            "${ApiClientProvider.baseUrl}/chat/conversations/$conversationId/messages/$messageId/acknowledge"
+        ) {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(ChatDeliveryAckRequest(durableLocalStorage = true))
+        }
+        response.requireSuccess()
+    }
+
+    suspend fun acknowledgeStoredMessages(token: String, conversationId: String, messageIds: List<String>) {
+        if (messageIds.isEmpty()) return
+        val response = ApiClientProvider.client.post(
+            "${ApiClientProvider.baseUrl}/chat/conversations/$conversationId/messages/acknowledge-batch"
+        ) {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(ChatDeliveryBatchAckRequest(durableLocalStorage = true, messageIds = messageIds.distinct().take(100)))
+        }
+        response.requireSuccess()
+    }
+
+    suspend fun acknowledgeStoredAttachment(token: String, conversationId: String, attachmentId: String) {
+        val response = ApiClientProvider.client.post(
+            "${ApiClientProvider.baseUrl}/chat/conversations/$conversationId/attachments/$attachmentId/acknowledge"
+        ) {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(ChatDeliveryAckRequest(durableLocalStorage = true))
+        }
+        response.requireSuccess()
+    }
+
+    suspend fun storeLocalAttachment(
+        userId: String, conversationId: String, messageId: String, attachmentId: String,
+        mediaType: String, plaintext: ByteArray
+    ) = withContext(Dispatchers.IO) {
+        val account = accountHash(userId)
+        val directory = File(appContext.noBackupFilesDir, "chat-attachments/$account")
+        check(directory.isDirectory || directory.mkdirs()) { "Could not create local chat attachment storage." }
+        val file = File(directory, "${accountHash(attachmentId)}.enc")
+        val temporary = File(directory, file.name + ".tmp")
+        val encrypted = crypto.protectLocalFile(userId, attachmentId, plaintext)
+        try {
+            temporary.writeBytes(encrypted)
+            check(temporary.renameTo(file) || (file.delete() && temporary.renameTo(file))) {
+                "Could not save the encrypted chat image."
+            }
+        } finally {
+            encrypted.fill(0)
+            temporary.delete()
+        }
+        database(userId).chatDao().putAttachments(
+            listOf(LocalChatAttachment(userId, attachmentId, conversationId, messageId, mediaType, file.absolutePath, true))
+        )
+    }
+
+    suspend fun getLocalAttachment(userId: String, conversationId: String, attachmentId: String): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val row = database(userId).chatDao().getAttachment(userId, conversationId, attachmentId) ?: return@withContext null
+            val path = row.localEncryptedFile ?: return@withContext null
+            val file = File(path)
+            if (!file.isFile) return@withContext null
+            val encrypted = file.readBytes()
+            try { crypto.unprotectLocalFile(userId, attachmentId, encrypted) }
+            finally { encrypted.fill(0) }
+        }
 
     suspend fun getCachedMessages(userId: String, conversation: ChatConversation, safetyNumber: String?): List<DecryptedChatMessage>? =
         withContext(Dispatchers.IO) {
@@ -425,11 +696,13 @@ class ChatRepository(context: Context) {
         return response.body()
     }
 
-    suspend fun report(token: String, id: String, reason: String) {
+    suspend fun report(token: String, id: String, reason: String, selected: List<DecryptedChatMessage> = emptyList()) {
         val response = ApiClientProvider.client.post("${ApiClientProvider.baseUrl}/chat/conversations/$id/report") {
             bearerAuth(token)
             contentType(ContentType.Application.Json)
-            setBody(ChatReportRequest(reason))
+            setBody(ChatReportRequest(reason, selected.take(3).map { item ->
+                ChatReportEvidence(item.message.id, item.text.orEmpty(), item.attachmentIds)
+            }))
         }
         response.requireSuccess()
     }
@@ -674,7 +947,7 @@ class ChatRepository(context: Context) {
         messages: List<ChatMessage>,
         keyCache: MutableMap<String, Map<Int, ChatPublicKey>> = mutableMapOf()
     ): List<DecryptedChatMessage> {
-        return messages.map { message ->
+        return messages.filter { it.payloadAvailable }.map { message ->
             val validParticipants = (message.senderId == currentUserId && message.recipientId == conversation.peerId) ||
                 (message.senderId == conversation.peerId && message.recipientId == currentUserId)
             if (!conversation.containsHistory(message.conversationId) || !validParticipants) {

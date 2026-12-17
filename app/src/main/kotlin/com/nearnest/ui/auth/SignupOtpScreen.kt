@@ -41,7 +41,7 @@ class SignupOtpScreen(
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(24), dp(28), dp(24), dp(28))
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
                 cornerRadius = 0f
             }
             elevation = 0f
@@ -50,14 +50,14 @@ class SignupOtpScreen(
         content.addView(TextView(activity).apply {
             text = "HereBuy"
             textSize = 28f
-            setTextColor(Color.rgb(15, 72, 45))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_primary_emerald))
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, -2))
         content.addView(TextView(activity).apply {
             text = "Verify your email to finish creating your account.\nCode sent to $email"
             textSize = 15f
-            setTextColor(Color.rgb(91, 111, 96))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
@@ -65,24 +65,24 @@ class SignupOtpScreen(
             hint = "6-digit code"
             textSize = 16f
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(35, 49, 39))
-            setHintTextColor(Color.rgb(124, 145, 128))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
+            setHintTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             inputType = InputType.TYPE_CLASS_NUMBER
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             filters = arrayOf(InputFilter.LengthFilter(6))
             setSingleLine(true)
             setPadding(dp(14), 0, dp(14), 0)
             background = GradientDrawable().apply {
-                setColor(Color.rgb(248, 251, 247))
+                setColor(activity.getColor(com.nearnest.R.color.hb_composer_background))
                 cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), Color.rgb(210, 226, 211))
+                setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
             }
         }
         content.addView(codeInput, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(28) })
 
         statusText = TextView(activity).apply {
             textSize = 13f
-            setTextColor(Color.rgb(73, 97, 78))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             visibility = View.GONE
         }
         content.addView(statusText, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
@@ -94,7 +94,7 @@ class SignupOtpScreen(
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.rgb(20, 122, 67))
+                setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 cornerRadius = dp(12).toFloat()
             }
             setOnClickListener { verify() }
@@ -104,7 +104,7 @@ class SignupOtpScreen(
             text = "Resend code"
             textSize = 15f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.rgb(20, 122, 67))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = true
@@ -118,7 +118,7 @@ class SignupOtpScreen(
         content.addView(TextView(activity).apply {
             text = "Back to signup"
             textSize = 15f
-            setTextColor(Color.rgb(91, 111, 96))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = true
@@ -129,7 +129,7 @@ class SignupOtpScreen(
 
         return ScrollView(activity).apply {
             isFillViewport = true
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
             isVerticalScrollBarEnabled = false
             addView(FrameLayout(activity).apply {
                 foregroundGravity = Gravity.CENTER
@@ -177,7 +177,7 @@ class SignupOtpScreen(
     /** Displays a user-facing status or form validation message. */
     private fun showMessage(message: String, isError: Boolean) {
         statusText.text = message
-        statusText.setTextColor(if (isError) Color.rgb(179, 49, 49) else Color.rgb(73, 97, 78))
+        statusText.setTextColor(if (isError) activity.getColor(com.nearnest.R.color.hb_error_text) else activity.getColor(com.nearnest.R.color.hb_text_secondary))
         statusText.visibility = View.VISIBLE
     }
 

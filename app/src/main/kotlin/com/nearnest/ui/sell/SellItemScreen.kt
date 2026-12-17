@@ -70,20 +70,20 @@ class SellItemScreen(
         pickupPoint = null
         val page = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(241, 247, 241))
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
         }
 
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(12), dp(20), dp(12))
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
         }
         val back = TextView(activity).apply {
             text = "‹"
             textSize = 34f
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(53, 76, 96))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
             contentDescription = "Back"
             setOnClickListener { onClose() }
         }
@@ -91,7 +91,7 @@ class SellItemScreen(
         header.addView(TextView(activity).apply {
             text = "Sell an item"
             textSize = 20f
-            setTextColor(Color.rgb(24, 67, 42))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
             typeface = Typeface.DEFAULT_BOLD
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         page.addView(header, LinearLayout.LayoutParams(-1, -2))
@@ -162,15 +162,15 @@ class SellItemScreen(
         form.addView(pickupAreaInput, fieldLayout(top = 12))
         pickupSummary = TextView(activity).apply {
             textSize = 13f
-            setTextColor(Color.rgb(83, 101, 117))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             setPadding(dp(2), dp(10), dp(2), dp(2))
         }
         updatePickupSummary()
         form.addView(pickupSummary, LinearLayout.LayoutParams(-1, -2))
         val chooseLocation = Button(activity).apply {
             text = "Choose pickup spot on map"
-            setTextColor(Color.rgb(24, 130, 91))
-            backgroundTintList = ColorStateList.valueOf(Color.rgb(228, 246, 237))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
+            backgroundTintList = ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_light_sage))
             setOnClickListener {
                 onPickLocation(pickupPoint ?: initialPickupPoint) { point ->
                     pickupPoint = point
@@ -182,7 +182,7 @@ class SellItemScreen(
         form.addView(TextView(activity).apply {
             text = "Buyers see this selected spot. Your live location is not shared."
             textSize = 12f
-            setTextColor(Color.rgb(108, 122, 135))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             setPadding(dp(2), dp(7), dp(2), 0)
         }, LinearLayout.LayoutParams(-1, -2))
 
@@ -195,7 +195,7 @@ class SellItemScreen(
         saveButton = Button(activity).apply {
             text = "Post item for sale"
             setTextColor(Color.WHITE)
-            backgroundTintList = ColorStateList.valueOf(Color.rgb(20, 122, 67))
+            backgroundTintList = ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             setOnClickListener { submit() }
         }
         form.addView(saveButton, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(18) })
@@ -335,14 +335,14 @@ class SellItemScreen(
         saveButton.isEnabled = !loading
         saveButton.text = if (loading) "Posting…" else "Post item for sale"
         statusText.text = if (loading) "Posting your item…" else statusText.text
-        statusText.setTextColor(Color.rgb(83, 101, 117))
+        statusText.setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
         statusText.visibility = View.VISIBLE
     }
 
     /** Displays Error in this component. */
     private fun showError(message: String) {
         statusText.text = message
-        statusText.setTextColor(Color.rgb(179, 49, 49))
+        statusText.setTextColor(activity.getColor(com.nearnest.R.color.hb_error_text))
         statusText.visibility = View.VISIBLE
     }
 
@@ -361,15 +361,15 @@ class SellItemScreen(
         this.text = text
         textSize = 16f
         typeface = Typeface.DEFAULT_BOLD
-        setTextColor(Color.rgb(42, 62, 79))
+        setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
     }
 
     /** Creates a consistently styled text-entry field. */
     private fun input(hintText: String, inputTypeValue: Int) = EditText(activity).apply {
         hint = hintText
         textSize = 15f
-        setTextColor(Color.rgb(40, 52, 64))
-        setHintTextColor(Color.rgb(128, 139, 150))
+        setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
+        setHintTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
         inputType = inputTypeValue
         setSingleLine(true)
         setPadding(dp(14), 0, dp(14), 0)
@@ -378,9 +378,9 @@ class SellItemScreen(
 
     /** Creates the shared rounded field background. */
     private fun fieldBackground() = GradientDrawable().apply {
-        setColor(Color.WHITE)
+        setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
         cornerRadius = dp(12).toFloat()
-        setStroke(dp(1), Color.rgb(220, 228, 236))
+        setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
     }
 
     /** Creates vertical spacing parameters for a form field. */

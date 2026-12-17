@@ -1,5 +1,6 @@
 package com.nearnest.ui.profile
 
+import com.nearnest.R
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
@@ -27,17 +28,18 @@ class TransactionUi(private val activity: Activity, private val userId: String,
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val busy = mutableSetOf<String>()
+    private val expandedCards = mutableSetOf<String>()
     private var historyDialog: AlertDialog? = null
     private var detailsDialog: AlertDialog? = null
     private var reloadHistory: (() -> Unit)? = null
     private var reloadDetails: (() -> Unit)? = null
     fun refreshOpenViews() { reloadHistory?.invoke(); reloadDetails?.invoke() }
     fun dispose() { historyDialog?.dismiss(); detailsDialog?.dismiss(); scope.cancel() }
-    private val green = Color.rgb(20, 122, 67)
+    private val green = activity.getColor(com.nearnest.R.color.hb_deep_emerald)
     private val preferences = activity.getSharedPreferences("transaction-actions:$userId", Activity.MODE_PRIVATE)
     private fun dp(n: Int) = (n * activity.resources.displayMetrics.density).toInt()
     private fun text(value: String, bold: Boolean = false) = TextView(activity).apply {
-        text = value; textSize = 14f; setTextColor(Color.rgb(34, 50, 66)); setPadding(0, dp(5), 0, dp(5))
+        text = value; textSize = 14f; setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary)); setPadding(0, dp(5), 0, dp(5))
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
     private fun button(title: String, block: () -> Unit) = Button(activity).apply {
@@ -48,9 +50,9 @@ class TransactionUi(private val activity: Activity, private val userId: String,
             .getOrElse { _ -> runCatching { LocalDateTime.parse(it).format(DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a")) }.getOrDefault(it) }
     } ?: "Pending"
     private fun summary(t: PurchaseTransaction) = "${t.product.title}\n${MarketplaceMoney.formatQuantity(t.quantity, t.quantityUnit)}\nAgreed total: ${MarketplaceMoney.formatMinor(t.agreedTotalMinor, t.currencyCode, t.currencyExponent)}"
-    fun card(t: PurchaseTransaction): View = LinearLayout(activity).apply {
+    fun card(t: PurchaseTransaction, compact: Boolean = false): View = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12))
-        background = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(16).toFloat(); setStroke(dp(1), Color.rgb(191, 220, 198)) }
+        background = GradientDrawable().apply { setColor(activity.getColor(com.nearnest.R.color.hb_card_background)); cornerRadius = dp(16).toFloat(); setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border)) }
         addView(text(if (t.status == "COMPLETED") "\u2713 Transaction Completed" else "Transaction · ${t.status.lowercase().replace('_', ' ')}", true).apply { setTextColor(green) })
         t.product.photoUrls.firstOrNull()?.let { source ->
             val photo = ImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP; contentDescription = t.product.title }
@@ -97,6 +99,68 @@ class TransactionUi(private val activity: Activity, private val userId: String,
             }.show()
         })
         addView(button("View Transaction Details") { details(t.id) })
+        if (compact) {
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable().apply {
+                setColor(activity.getColor(R.color.hb_card_background)); cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), activity.getColor(R.color.hb_border))
+            }
+            val secondary = (0 until childCount).map { getChildAt(it) }.filter {
+                it is TextView && it !is Button && (it.text.toString().startsWith("Seller:") ||
+                    it.text.toString().startsWith("Buyer:") || it.text.toString().startsWith("Completed ") ||
+                    it.text.toString().startsWith("Reference:"))
+            }
+            val photo = (0 until childCount).map { getChildAt(it) }.filterIsInstance<ImageView>().firstOrNull()
+            val product = (0 until childCount).map { getChildAt(it) }.filterIsInstance<TextView>()
+                .firstOrNull { it !is Button && it.text.toString() == summary(t) }
+            if (product != null) {
+                val index = indexOfChild(product)
+                removeView(product)
+                photo?.let { removeView(it) }
+                product.setTextColor(activity.getColor(R.color.hb_text_primary))
+                val row = LinearLayout(activity).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+                photo?.let {
+                    row.addView(it, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) })
+                }
+                row.addView(product, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(row, minOf(index, childCount))
+            }
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child is TextView) {
+                    child.setPadding(0, dp(2), 0, dp(2))
+                    child.textSize = 12f
+                    child.setTextColor(activity.getColor(when {
+                        child is Button -> R.color.hb_primary_emerald
+                        i == 0 && t.status == "COMPLETED" -> R.color.hb_success_text
+                        i == 0 -> R.color.hb_offer_heading
+                        else -> R.color.hb_text_secondary
+                    }))
+                    if (child is Button) {
+                        child.backgroundTintList = null
+                        child.background = GradientDrawable().apply {
+                            setColor(Color.TRANSPARENT); cornerRadius = dp(12).toFloat()
+                            setStroke(dp(1), activity.getColor(R.color.hb_primary_emerald))
+                        }
+                    }
+                }
+            }
+            val toggle = text("").apply {
+                textSize = 12f; minHeight = dp(36); setTextColor(activity.getColor(R.color.hb_primary_emerald))
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+            fun updateDetails() {
+                val expanded = t.id in expandedCards
+                secondary.forEach { it.visibility = if (expanded) View.VISIBLE else View.GONE }
+                toggle.text = if (expanded) "Hide summary details ⌃" else "View summary details ›"
+            }
+            toggle.setOnClickListener {
+                if (!expandedCards.add(t.id)) expandedCards.remove(t.id)
+                updateDetails()
+            }
+            addView(toggle)
+            updateDetails()
+        }
     }
     private fun submit(t: PurchaseTransaction, action: String, source: LinearLayout, reason: String? = null, category: String? = null, description: String? = null) {
         if (!busy.add(t.id)) return

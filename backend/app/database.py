@@ -179,12 +179,25 @@ def migrate_chat_schema() -> None:
                 connection.execute(text(f"ALTER TABLE chat_messages ADD COLUMN delivered_at {timestamp_type} NULL"))
             if "read_at" not in columns:
                 connection.execute(text(f"ALTER TABLE chat_messages ADD COLUMN read_at {timestamp_type} NULL"))
+            if "envelope_sha256" not in columns:
+                connection.execute(text("ALTER TABLE chat_messages ADD COLUMN envelope_sha256 VARCHAR(64) NULL"))
+            for name in ("payload_expires_at", "payload_purged_at", "payload_expired_at"):
+                if name not in columns:
+                    connection.execute(text(f"ALTER TABLE chat_messages ADD COLUMN {name} {timestamp_type} NULL"))
             connection.execute(text(
                 "CREATE INDEX IF NOT EXISTS ix_chat_messages_sender_created "
                 "ON chat_messages (sender_id, created_at)"
             ))
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_chat_messages_payload_expires_at "
+                "ON chat_messages (payload_expires_at)"
+            ))
 
         if "chat_attachments" in tables:
+            columns = {column["name"] for column in inspect(connection).get_columns("chat_attachments")}
+            for name in ("payload_expires_at", "payload_purged_at", "payload_expired_at"):
+                if name not in columns:
+                    connection.execute(text(f"ALTER TABLE chat_attachments ADD COLUMN {name} {timestamp_type} NULL"))
             connection.execute(text(
                 "CREATE INDEX IF NOT EXISTS ix_chat_attachments_conversation_created "
                 "ON chat_attachments (conversation_id, created_at)"
@@ -197,6 +210,15 @@ def migrate_chat_schema() -> None:
                 "CREATE INDEX IF NOT EXISTS ix_chat_attachments_sender_created "
                 "ON chat_attachments (sender_id, created_at)"
             ))
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_chat_attachments_payload_expires_at "
+                "ON chat_attachments (payload_expires_at)"
+            ))
+
+        if "chat_reports" in tables:
+            columns = {column["name"] for column in inspect(connection).get_columns("chat_reports")}
+            if "selected_evidence" not in columns:
+                connection.execute(text("ALTER TABLE chat_reports ADD COLUMN selected_evidence JSON NULL"))
 
         if "push_devices" in tables:
             columns = {column["name"] for column in inspect(connection).get_columns("push_devices")}

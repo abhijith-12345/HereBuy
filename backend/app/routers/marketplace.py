@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.chat_authorization import require_conversation
 from app.chat_threads import thread_ids
 from app.dependencies import get_current_user
 from app.inventory import available_quantity, calculated_total_minor, decimal_text, parse_quantity
@@ -44,10 +45,7 @@ MAX_OFFERS_PER_MINUTE = 10
 
 
 def _require_conversation(conversation_id: str, user: User, db: Session) -> ChatConversation:
-    conversation = db.get(ChatConversation, conversation_id)
-    if conversation is None or user.id not in (conversation.participant_a_id, conversation.participant_b_id):
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    return conversation
+    return require_conversation(conversation_id, user, db)
 
 
 def _canonical_key(value: str) -> str:
@@ -281,7 +279,7 @@ def get_reservation(reservation_id: str, conversation_id: str, user: User = Depe
 @router.post("/offers", response_model=MarketplaceOfferPublic, status_code=status.HTTP_201_CREATED)
 def create_offer(conversation_id: str, payload: MarketplaceOfferCreate,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> MarketplaceOfferPublic:
-    conversation = _require_conversation(conversation_id, user, db)
+    conversation = require_conversation(conversation_id, user, db, contact=True)
     key = _canonical_key(payload.idempotency_key)
     existing = _find_existing_idempotent_offer(db, user.id, key)
     if existing:
@@ -335,7 +333,7 @@ def create_offer(conversation_id: str, payload: MarketplaceOfferCreate,
 @router.post("/offers/{offer_id}/counter", response_model=MarketplaceOfferPublic, status_code=status.HTTP_201_CREATED)
 def counter_offer(offer_id: str, conversation_id: str, payload: MarketplaceCounterOfferCreate,
                   user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> MarketplaceOfferPublic:
-    conversation = _require_conversation(conversation_id, user, db)
+    conversation = require_conversation(conversation_id, user, db, contact=True)
     key = _canonical_key(payload.idempotency_key)
     existing = _find_existing_idempotent_offer(db, user.id, key)
     if existing:
@@ -453,7 +451,7 @@ def _transition_offer(offer_id: str, conversation_id: str, user: User, payload: 
 @router.post("/offers/{offer_id}/accept", response_model=ProductReservationPublic)
 def accept_offer(offer_id: str, conversation_id: str, payload: MarketplaceActionRequest,
                  user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> ProductReservationPublic:
-    conversation = _require_conversation(conversation_id, user, db)
+    conversation = require_conversation(conversation_id, user, db, contact=True)
     key = _canonical_key(payload.idempotency_key)
     offer = db.get(ChatMarketplaceOffer, offer_id)
     if offer is None or offer.conversation_id != conversation_id:

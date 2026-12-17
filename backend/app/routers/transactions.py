@@ -10,6 +10,7 @@ from app.dependencies import get_current_user
 from app.models import (PurchaseTransaction, ProductReservation, TransactionAudit, TransactionIssue,
                         User, ChatConversation, PickupAppointment)
 from app.schemas import ChatRequest, EncryptedChatEnvelope
+from app.chat_authorization import require_conversation
 from app.chat_threads import thread_ids
 from app.inventory import decimal_text
 from app.transactions import lock_transaction, audit, complete, cancel
@@ -30,6 +31,7 @@ def participant(item, user, db):
     r = db.get(ProductReservation, item.reservation_id)
     if user.id not in (r.buyer_id, r.seller_id):
         raise HTTPException(404, "Transaction not found")
+    require_conversation(r.conversation_id, user, db)
     return r
 
 
@@ -81,9 +83,7 @@ def history(role: Literal["purchases", "sales"] = "purchases", status: str | Non
 
 @router.get("/chat/conversations/{conversation_id}/transactions")
 def conversation_transactions(conversation_id: str, user=Depends(get_current_user), db=Depends(get_db)):
-    c = db.get(ChatConversation, conversation_id)
-    if not c or user.id not in (c.participant_a_id, c.participant_b_id):
-        raise HTTPException(404, "Conversation not found")
+    c = require_conversation(conversation_id, user, db)
     expire(db)
     rows = db.scalars(select(PurchaseTransaction).join(ProductReservation)
         .where(ProductReservation.conversation_id.in_(thread_ids(c, db)))
@@ -115,6 +115,9 @@ def change(transaction_id: str, action: Literal["confirm-received", "confirm-han
         if not is_admin:
             raise HTTPException(403, "Authorized dispute resolver required")
     else:
+        # Blocking preserves this closed action set: safe cancellation, issue
+        # reporting, and role-checked handover of an existing commitment.
+        # Disputes still require an allowlisted resolver; no block releases stock.
         participant(item, user, db)
     previous = db.scalar(select(TransactionAudit).where(TransactionAudit.transaction_id == item.id,
         TransactionAudit.actor_id == user.id, TransactionAudit.idempotency_key == key))

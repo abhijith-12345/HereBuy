@@ -9,7 +9,7 @@ import android.graphics.RectF
 import android.graphics.drawable.Drawable
 
 /** Consistent, density-independent line icons for the conversation and navigation controls. */
-internal enum class ChatIcon { BACK, PHONE, VIDEO, MORE, LOCK, PHOTO, CAMERA, SEND, PLUS, CHECK, DOUBLE_CHECK, CLOCK, HOME, CHAT, BELL, PROFILE }
+internal enum class ChatIcon { SEARCH, BACK, PHONE, VIDEO, MORE, LOCK, PHOTO, CAMERA, SEND, PLUS, CHECK, DOUBLE_CHECK, CLOCK, HOME, CHAT, BELL, PROFILE }
 
 internal class ChatIconDrawable(private val icon: ChatIcon, private val tint: Int) : Drawable() {
     private var drawableAlpha = 255
@@ -37,6 +37,10 @@ internal class ChatIconDrawable(private val icon: ChatIcon, private val tint: In
             canvas.drawPath(path, paint)
         }
         when (icon) {
+            ChatIcon.SEARCH -> {
+                canvas.drawCircle(13f, 10f, 7f, paint)
+                line(8f, 15f, 3f, 21f)
+            }
             ChatIcon.BACK -> { line(12f, 4f, 4f, 12f, 12f, 20f); line(4f, 12f, 21f, 12f) }
             ChatIcon.PHONE -> canvas.drawPath(Path().apply {
                 moveTo(5f, 3f); lineTo(9f, 3f); lineTo(10.5f, 8f); lineTo(8f, 10f)

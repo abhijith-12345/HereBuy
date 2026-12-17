@@ -1,6 +1,7 @@
 ﻿// FILE GUIDE: Draws the shared bottom navigation and dispatches navigation and selling actions.
 package com.nearnest.ui.home
 
+import com.nearnest.R
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -17,7 +18,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Rounded navigation surface with a raised green selling action. */
+/** Rounded navigation surface with a raised emerald selling action. */
 class BottomNavBar(
     context: Context,
     private val onDestinationSelected: (Destination) -> Unit = {},
@@ -31,15 +32,18 @@ class BottomNavBar(
     ) 82 else 100
 
     private val compact = preferredHeightDp == 82
-    private val activeColor = Color.rgb(0, 125, 34)
-    private val inactiveColor = Color.rgb(79, 87, 98)
+    private val activeColor get() = context.getColor(R.color.hb_nav_active_icon)
+    private val inactiveColor get() = context.getColor(R.color.hb_nav_inactive_icon)
     private val buttonSizeDp = if (compact) 50 else 56
     private val destinations = mutableListOf<NavigationItem>()
+    private var inboxAppearance = false
+    private val barSurface = BarSurface(context)
+    private lateinit var sellingButton: FrameLayout
 
     init {
         clipChildren = false
         clipToPadding = false
-        addView(BarSurface(context), LayoutParams(-1, -1))
+        addView(barSurface, LayoutParams(-1, -1))
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -63,7 +67,7 @@ class BottomNavBar(
                     textSize = 9f
                     includeFontPadding = false
                     setTextColor(Color.WHITE)
-                    background = rounded(Color.rgb(221, 59, 59), 12)
+                    background = rounded(context.getColor(R.color.hb_error_text), 12)
                     visibility = View.GONE
                     contentDescription = if (destination == Destination.CHAT) "Unread messages" else "Unread alerts"
                 }
@@ -110,7 +114,7 @@ class BottomNavBar(
             background = RippleDrawable(
                 ColorStateList.valueOf(Color.argb(40, 255, 255, 255)),
                 GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(Color.rgb(57, 202, 53), Color.rgb(0, 137, 31))).apply {
+                    intArrayOf(context.getColor(R.color.hb_deep_emerald), context.getColor(R.color.hb_deep_emerald))).apply {
                     shape = GradientDrawable.OVAL
                 }, null
             )
@@ -124,6 +128,7 @@ class BottomNavBar(
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LayoutParams(dp(30), dp(30), Gravity.CENTER))
         }
+        sellingButton = addButton
         addView(addButton, LayoutParams(dp(buttonSizeDp), dp(buttonSizeDp), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = dp(3)
         })
@@ -131,13 +136,23 @@ class BottomNavBar(
     }
 
     fun selectDestination(destination: Destination) {
+        inboxAppearance = destination == Destination.CHAT
+        barSurface.invalidate()
+        sellingButton.background = RippleDrawable(
+            ColorStateList.valueOf(Color.argb(40, 255, 255, 255)),
+            GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(context.getColor(R.color.hb_deep_emerald), context.getColor(R.color.hb_deep_emerald))).apply {
+                shape = GradientDrawable.OVAL
+            }, null
+        )
         destinations.forEach { item ->
             val selected = item.destination == destination
             val color = if (selected) activeColor else inactiveColor
             item.icon.setImageDrawable(ChatIconDrawable(item.glyph, color))
-            item.label.setTextColor(color)
+            item.label.setTextColor(if (selected) context.getColor(R.color.hb_nav_active_label) else color)
             item.slot.isSelected = selected
-            item.slot.background = if (selected) rounded(Color.rgb(232, 248, 231), 20) else null
+            item.slot.background = if (selected) rounded(
+                context.getColor(R.color.hb_nav_selected), 20) else null
         }
         onDestinationSelected(destination)
     }
@@ -169,14 +184,16 @@ class BottomNavBar(
 
     private inner class BarSurface(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            setShadowLayer(dp(9).toFloat(), 0f, -dp(2).toFloat(), Color.argb(22, 35, 53, 45))
+            color = context.getColor(R.color.hb_nav_background)
+            setShadowLayer(dp(9).toFloat(), 0f, -dp(2).toFloat(), context.getColor(R.color.hb_warm_shadow))
         }
 
         init { setLayerType(View.LAYER_TYPE_SOFTWARE, null) }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            paint.setShadowLayer(dp(9).toFloat(), 0f, -dp(2).toFloat(), context.getColor(R.color.hb_warm_shadow))
+            paint.color = context.getColor(R.color.hb_nav_background)
             val center = width / 2f
             val top = dp(if (compact) 20 else 26).toFloat()
             val notchBottom = dp(if (compact) 53 else 64).toFloat()
@@ -187,9 +204,11 @@ class BottomNavBar(
                 moveTo(0f, height.toFloat())
                 lineTo(0f, top + radius)
                 quadTo(0f, top, radius, top)
-                lineTo(center - shoulder, top)
-                cubicTo(center - control, top, center - control, notchBottom, center, notchBottom)
-                cubicTo(center + control, notchBottom, center + control, top, center + shoulder, top)
+                if (!inboxAppearance) {
+                    lineTo(center - shoulder, top)
+                    cubicTo(center - control, top, center - control, notchBottom, center, notchBottom)
+                    cubicTo(center + control, notchBottom, center + control, top, center + shoulder, top)
+                }
                 lineTo(width - radius, top)
                 quadTo(width.toFloat(), top, width.toFloat(), top + radius)
                 lineTo(width.toFloat(), height.toFloat())

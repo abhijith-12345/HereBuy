@@ -3,10 +3,21 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">#061925</item>
-        <item name="android:colorAccent">#16804A</item>
-        <item name="android:navigationBarColor">#F1F7F1</item>
-        <item name="android:statusBarColor">#F1F7F1</item>
+        <item name="android:windowBackground">@color/hb_primary_emerald</item>
+        <item name="android:colorPrimary">@color/hb_primary_emerald</item>
+        <item name="android:colorPrimaryDark">@color/hb_primary_emerald</item>
+        <item name="android:colorBackground">@color/hb_screen_background</item>
+        <item name="android:colorBackgroundFloating">@color/hb_card_background</item>
+        <item name="android:colorButtonNormal">@color/hb_product_background</item>
+        <item name="android:textColorPrimary">@color/hb_text_primary</item>
+        <item name="android:textColorSecondary">@color/hb_text_secondary</item>
+        <item name="android:textColorHint">@color/hb_text_secondary</item>
+        <item name="android:colorControlNormal">@color/hb_primary_emerald</item>
+        <item name="android:colorControlActivated">@color/hb_primary_emerald</item>
+        <item name="android:colorControlHighlight">@color/hb_icon_ripple</item>
+        <item name="android:colorAccent">@color/hb_primary_emerald</item>
+        <item name="android:navigationBarColor">@color/hb_screen_background</item>
+        <item name="android:statusBarColor">@color/hb_screen_background</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>

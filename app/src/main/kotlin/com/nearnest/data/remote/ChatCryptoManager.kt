@@ -13,6 +13,7 @@ import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.Signature
+import java.security.SecureRandom
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
@@ -101,6 +102,50 @@ class ChatCryptoManager(context: Context) {
         )
         cipher.updateAAD("herebuy-chat-local-v1\n$userId".toByteArray(Charsets.UTF_8))
         return cipher.doFinal(encrypted.copyOfRange(12, encrypted.size))
+    }
+
+    fun protectLocalFile(userId: String, fileId: String, plaintext: ByteArray): ByteArray =
+        Cipher.getInstance(AES_GCM_TRANSFORMATION).run {
+            init(Cipher.ENCRYPT_MODE, getOrCreateWrappingKey(userId))
+            updateAAD("herebuy-chat-file-v1\n$userId\n$fileId".toByteArray(Charsets.UTF_8))
+            iv + doFinal(plaintext)
+        }
+
+    fun unprotectLocalFile(userId: String, fileId: String, encrypted: ByteArray): ByteArray {
+        require(encrypted.size >= 28) { "Encrypted chat file is incomplete." }
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateWrappingKey(userId),
+            GCMParameterSpec(128, encrypted.copyOfRange(0, 12)))
+        cipher.updateAAD("herebuy-chat-file-v1\n$userId\n$fileId".toByteArray(Charsets.UTF_8))
+        return cipher.doFinal(encrypted.copyOfRange(12, encrypted.size))
+    }
+
+    /** Returns a random SQLCipher passphrase kept only in Android Keystore-wrapped form. */
+    @Synchronized
+    fun databaseEncryptionKey(userId: String): ByteArray {
+        val preferenceKey = "db_${identityHash(userId)}"
+        val stored = preferences.getString(preferenceKey, null)
+        if (stored != null) {
+            val wrapped = runCatching { Base64.decode(stored, Base64.NO_WRAP) }
+                .getOrElse { throw ChatCryptoException("The encrypted chat database key is damaged.") }
+            val key = runCatching { unprotectLocalData(userId, wrapped) }
+                .getOrElse { throw ChatCryptoException("The encrypted chat database key is unavailable on this device.") }
+            if (key.size != 32) {
+                key.fill(0)
+                throw ChatCryptoException("The encrypted chat database key is invalid.")
+            }
+            return key
+        }
+        val key = ByteArray(32)
+        SecureRandom().nextBytes(key)
+        val wrapped = protectLocalData(userId, key)
+        val saved = preferences.edit().putString(preferenceKey, Base64.encodeToString(wrapped, Base64.NO_WRAP)).commit()
+        wrapped.fill(0)
+        if (!saved) {
+            key.fill(0)
+            throw ChatCryptoException("Could not protect the local chat database key.")
+        }
+        return key
     }
 
     private fun getPrivateKeyset(userId: String, keyVersion: Int, createIfMissing: Boolean): KeysetHandle {

@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <exclude domain="sharedpref" path="herebuy_chat_private_keys.xml" />
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="chat-history/" />
+    <exclude domain="file" path="chat-attachments/" />
+    <exclude domain="file" path="chat-outbox/" />
 </full-backup-content>

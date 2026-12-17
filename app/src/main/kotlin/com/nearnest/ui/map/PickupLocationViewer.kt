@@ -28,7 +28,7 @@ class PickupLocationViewer(
 
     fun createView(): View {
         MapLibre.getInstance(activity)
-        val root = FrameLayout(activity).apply { setBackgroundColor(Color.WHITE) }
+        val root = FrameLayout(activity).apply { setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background)) }
         mapView = MapView(activity)
         mapView.onCreate(null)
         root.addView(mapView, FrameLayout.LayoutParams(-1, -1))
@@ -36,17 +36,17 @@ class PickupLocationViewer(
             text = "●"
             textSize = 34f
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(20, 122, 67))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             elevation = dp(6).toFloat()
             contentDescription = "Shared pickup point"
         }, FrameLayout.LayoutParams(dp(52), dp(60), Gravity.CENTER))
         val header = TextView(activity).apply {
             text = if (address.isBlank()) title else "$title\n$address"
             textSize = 16f
-            setTextColor(Color.rgb(35, 51, 66))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(16), dp(14), dp(64), dp(14))
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
             elevation = dp(5).toFloat()
         }
         root.addView(header, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -54,8 +54,8 @@ class PickupLocationViewer(
             text = "‹"
             textSize = 32f
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(35, 51, 66))
-            setBackgroundColor(Color.WHITE)
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
             elevation = dp(6).toFloat()
             setOnClickListener { onClose() }
             contentDescription = "Close pickup map"

@@ -136,7 +136,7 @@ class MainActivity : Activity() {
             onAnimationFinished = { startupAnimationFinished.complete(Unit) }
         )
         val overlay = FrameLayout(this).apply {
-            background = WelcomeBackgroundDrawable()
+            background = WelcomeBackgroundDrawable(resources)
             addView(animation, FrameLayout.LayoutParams(-1, -1))
         }
         startupOverlay = overlay
@@ -170,22 +170,22 @@ class MainActivity : Activity() {
         content.addView(TextView(this).apply {
             text = "Buy • Sell • Connect\nNearby"
             textSize = 13f
-            setTextColor(Color.rgb(237, 246, 242))
+            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_header_secondary))
             this.gravity = Gravity.CENTER
             includeFontPadding = false
             setLineSpacing(dp(2).toFloat(), 1f)
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         content.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1.5f))
 
-        content.addView(welcomeButton("Get Started", Color.rgb(5, 153, 86)) {
+        content.addView(welcomeButton("Get Started", this@MainActivity.getColor(com.nearnest.R.color.hb_deep_emerald)) {
             showSignupScreen()
         }, LinearLayout.LayoutParams(-1, dp(50)))
-        content.addView(welcomeButton("Sign In", Color.rgb(29, 52, 72)) {
+        content.addView(welcomeButton("Sign In", this@MainActivity.getColor(com.nearnest.R.color.hb_primary_emerald)) {
             showAuthScreen()
         }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(10) })
 
         val root = FrameLayout(this).apply {
-            background = WelcomeBackgroundDrawable()
+            background = WelcomeBackgroundDrawable(resources)
             addView(content, FrameLayout.LayoutParams(-1, -1))
             addWelcomeSparkle("✦", Gravity.TOP or Gravity.START, dp(20), dp(150))
             addWelcomeSparkle("✦", Gravity.TOP or Gravity.END, dp(22), dp(205))
@@ -198,7 +198,7 @@ class MainActivity : Activity() {
         addView(TextView(this@MainActivity).apply {
             text = symbol
             textSize = 18f
-            setTextColor(Color.rgb(18, 128, 72))
+            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_deep_emerald))
             alpha = 0.52f
             this.gravity = Gravity.CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -228,8 +228,8 @@ class MainActivity : Activity() {
         }
 
     private fun applyDarkSystemBars() {
-        window.statusBarColor = Color.rgb(6, 25, 37)
-        window.navigationBarColor = Color.rgb(6, 21, 34)
+        window.statusBarColor = this@MainActivity.getColor(com.nearnest.R.color.hb_primary_emerald)
+        window.navigationBarColor = this@MainActivity.getColor(com.nearnest.R.color.hb_primary_emerald)
         var flags = window.decorView.systemUiVisibility
         flags = flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -239,8 +239,8 @@ class MainActivity : Activity() {
     }
 
     private fun applyLightSystemBars() {
-        window.statusBarColor = Color.rgb(241, 247, 241)
-        window.navigationBarColor = Color.rgb(241, 247, 241)
+        window.statusBarColor = this@MainActivity.getColor(com.nearnest.R.color.hb_screen_background)
+        window.navigationBarColor = this@MainActivity.getColor(com.nearnest.R.color.hb_screen_background)
         var flags = window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -248,8 +248,8 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = flags
     }
 
-    /** Radial emerald light over a deep teal-to-navy base, matching the welcome reference. */
-    private class WelcomeBackgroundDrawable : Drawable() {
+    /** Muted emerald welcome surface. */
+    private class WelcomeBackgroundDrawable(private val paletteResources: android.content.res.Resources) : Drawable() {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         override fun draw(canvas: Canvas) {
@@ -257,7 +257,7 @@ class MainActivity : Activity() {
             if (bounds.isEmpty) return
             paint.shader = LinearGradient(
                 0f, bounds.top.toFloat(), 0f, bounds.bottom.toFloat(),
-                intArrayOf(Color.rgb(8, 45, 39), Color.rgb(7, 31, 42), Color.rgb(5, 19, 32)),
+                intArrayOf(paletteResources.getColor(com.nearnest.R.color.hb_primary_emerald, null), paletteResources.getColor(com.nearnest.R.color.hb_primary_emerald, null), paletteResources.getColor(com.nearnest.R.color.hb_primary_emerald, null)),
                 floatArrayOf(0f, 0.56f, 1f), Shader.TileMode.CLAMP
             )
             canvas.drawRect(bounds, paint)
@@ -265,7 +265,7 @@ class MainActivity : Activity() {
                 bounds.left + bounds.width() * 0.51f,
                 bounds.top + bounds.height() * 0.37f,
                 bounds.width() * 0.92f,
-                intArrayOf(Color.argb(225, 19, 116, 49), Color.argb(130, 12, 74, 52), Color.TRANSPARENT),
+                intArrayOf(paletteResources.getColor(com.nearnest.R.color.hb_welcome_glow, null), paletteResources.getColor(com.nearnest.R.color.hb_welcome_glow_fade, null), Color.TRANSPARENT),
                 floatArrayOf(0f, 0.48f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -557,12 +557,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(28), dp(24), dp(28), dp(24))
-            setBackgroundColor(Color.rgb(243, 248, 252))
+            setBackgroundColor(this@MainActivity.getColor(com.nearnest.R.color.hb_screen_background))
         }
         content.addView(TextView(this).apply {
             text = message
             textSize = 15f
-            setTextColor(Color.rgb(53, 71, 87))
+            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_text_primary))
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, -2))
         onRetry?.let { retry ->

@@ -219,6 +219,131 @@ class ChatApiTests(unittest.TestCase):
         collision["signature"] = b64(self.signers[0].sign(canonical.encode(), ec.ECDSA(hashes.SHA256())))
         self.assertEqual(self.send(collision).status_code, 409)
 
+    def test_recipient_acknowledgement_erases_payload_but_preserves_idempotency_and_receipts(self):
+        payload = self.envelope()
+        sent = self.send(payload).json()
+        path = f"{self.url}/messages/{sent['id']}"
+        before = self.client.get(f"{self.url}/messages", headers=self.headers[1]).json()["messages"][0]
+        self.assertTrue(before["payload_available"])
+        self.assertEqual(before["ciphertext_for_recipient"], payload["ciphertext_for_recipient"])
+        self.assertEqual(self.client.post(f"{path}/acknowledge", headers=self.headers[1], json={
+            "durable_local_storage": False}).status_code, 422)
+        self.assertEqual(self.client.post(f"{path}/acknowledge", headers=self.headers[2], json={
+            "durable_local_storage": True}).status_code, 404)
+        self.assertEqual(self.client.post(f"{path}/acknowledge", headers=self.headers[1], json={
+            "durable_local_storage": True}).status_code, 204)
+        after = self.client.get(f"{self.url}/messages", headers=self.headers[0]).json()["messages"][0]
+        self.assertFalse(after["payload_available"])
+        self.assertEqual(after["ciphertext_for_sender"], "")
+        self.assertIsNotNone(after["delivered_at"])
+        self.assertEqual(self.send(payload).status_code, 201)
+        stored = self.db.get(ChatMessage, sent["id"])
+        self.assertEqual(stored.ciphertext_for_sender, "")
+        self.assertTrue(stored.envelope_sha256)
+
+    def test_legacy_message_retry_stays_idempotent_after_first_local_ack(self):
+        payload = self.envelope()
+        sent = self.send(payload).json()
+        stored = self.db.get(ChatMessage, sent["id"])
+        stored.envelope_sha256 = None  # Simulates a row created before the additive digest migration.
+        self.db.commit()
+        response = self.client.post(f"{self.url}/messages/{sent['id']}/acknowledge", headers=self.headers[1], json={
+            "durable_local_storage": True
+        })
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(self.send(payload).status_code, 201)
+        self.assertTrue(stored.envelope_sha256)
+        self.assertEqual(stored.ciphertext_for_sender, "")
+
+    def test_batch_ack_requires_all_messages_and_is_idempotent(self):
+        first = self.send().json()
+        second = self.send().json()
+        path = f"{self.url}/messages/acknowledge-batch"
+        ids = [first["id"], second["id"]]
+        self.assertEqual(self.client.post(path, headers=self.headers[1], json={
+            "durable_local_storage": True, "message_ids": ids + [str(uuid.uuid4())]
+        }).status_code, 404)
+        self.assertTrue(all(self.db.get(ChatMessage, item["id"]).ciphertext_for_recipient for item in (first, second)))
+        response = self.client.post(path, headers=self.headers[1], json={
+            "durable_local_storage": True, "message_ids": ids
+        })
+        self.assertEqual(response.status_code, 204, response.text)
+        self.assertEqual(self.client.post(path, headers=self.headers[1], json={
+            "durable_local_storage": True, "message_ids": ids
+        }).status_code, 204)
+        self.assertTrue(all(not self.db.get(ChatMessage, item["id"]).ciphertext_for_recipient for item in (first, second)))
+
+    def test_batch_ack_only_marks_persisted_message_ids_delivered(self):
+        first = self.send().json()
+        second = self.send().json()
+        response = self.client.post(f"{self.url}/messages/acknowledge-batch", headers=self.headers[1], json={
+            "durable_local_storage": True, "message_ids": [second["id"]]
+        })
+        self.assertEqual(response.status_code, 204, response.text)
+        self.assertIsNone(self.db.get(ChatMessage, first["id"]).delivered_at)
+        self.assertIsNotNone(self.db.get(ChatMessage, second["id"]).delivered_at)
+        conversation = self.client.get(self.url, headers=self.headers[0]).json()
+        self.assertIsNone(conversation["peer_delivered_message_id"])
+        self.assertEqual(self.client.post(f"{self.url}/messages/acknowledge-batch", headers=self.headers[1], json={
+            "durable_local_storage": True, "message_ids": [first["id"]]
+        }).status_code, 204)
+        conversation = self.client.get(self.url, headers=self.headers[0]).json()
+        self.assertEqual(conversation["peer_delivered_message_id"], second["id"])
+
+    def test_crash_before_local_commit_leaves_message_available_for_redelivery(self):
+        sent = self.send().json()
+        # Simulate process death after the GET but before the local Room transaction commits.
+        first_delivery = self.client.get(f"{self.url}/messages", headers=self.headers[1]).json()["messages"][0]
+        self.assertEqual(first_delivery["id"], sent["id"])
+        redelivery = self.client.get(f"{self.url}/messages", headers=self.headers[1]).json()["messages"][0]
+        self.assertTrue(redelivery["payload_available"])
+        self.assertEqual(redelivery["ciphertext_for_recipient"], sent["ciphertext_for_recipient"])
+
+    def test_expired_undelivered_payload_is_erased_and_not_marked_delivered(self):
+        sent = self.send().json()
+        message = self.db.get(ChatMessage, sent["id"])
+        message.payload_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.db.commit()
+        with patch("app.chat_retention.SessionLocal", lambda: Session(self.engine)):
+            sweep = __import__("app.chat_retention", fromlist=["sweep_expired_chat_payloads"]).sweep_expired_chat_payloads
+            counts = sweep()
+            second_sweep = sweep()
+        self.assertEqual(counts[0], 1)
+        self.assertEqual(second_sweep, (0, 0))
+        self.assertIsNone(message.delivered_at)
+        self.assertIsNotNone(message.payload_expired_at)
+        public = self.client.get(f"{self.url}/messages", headers=self.headers[1]).json()["messages"][0]
+        self.assertFalse(public["payload_available"])
+        self.assertIsNotNone(public["payload_expired_at"])
+
+    def test_attachment_acknowledgement_is_separate_from_message_ack(self):
+        image = self.image_envelope(str(uuid.uuid4()))
+        uploaded = self.client.post(f"{self.url}/attachments", headers=self.headers[0], json=image)
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        attachment_id = uploaded.json()["id"]
+        get_path = f"{self.url}/attachments/{attachment_id}"
+        before = self.client.get(get_path, headers=self.headers[1]).json()
+        self.assertTrue(before["payload_available"])
+        self.assertEqual(self.client.post(f"{get_path}/acknowledge", headers=self.headers[1], json={
+            "durable_local_storage": True}).status_code, 204)
+        after = self.client.get(get_path, headers=self.headers[0]).json()
+        self.assertFalse(after["payload_available"])
+        self.assertEqual(after["ciphertext"], "")
+
+    def test_expired_attachment_is_cleaned_without_changing_message_delivery(self):
+        image = self.image_envelope(str(uuid.uuid4()))
+        uploaded = self.client.post(f"{self.url}/attachments", headers=self.headers[0], json=image)
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        attachment_id = uploaded.json()["id"]
+        attachment = self.db.get(ChatAttachment, attachment_id)
+        attachment.payload_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.db.commit()
+        with patch("app.chat_retention.SessionLocal", lambda: Session(self.engine)):
+            __import__("app.chat_retention", fromlist=["sweep_expired_chat_payloads"]).sweep_expired_chat_payloads()
+        public = self.client.get(f"{self.url}/attachments/{attachment_id}", headers=self.headers[1]).json()
+        self.assertFalse(public["payload_available"])
+        self.assertIsNotNone(public["payload_expired_at"])
+
     def test_new_messages_reject_superseded_keys_but_old_retries_work(self):
         old = self.envelope()
         self.assertEqual(self.send(old).status_code, 201)
@@ -253,7 +378,7 @@ class ChatApiTests(unittest.TestCase):
         recipient_headers = self.headers[1]
         self.assertEqual(self.client.post(f"{self.url}/messages/{second['id']}/delivered", headers=recipient_headers).status_code, 204)
         conversation = self.client.get(self.url, headers=self.headers[0]).json()
-        self.assertEqual(conversation["peer_delivered_message_id"], second["id"])
+        self.assertIsNone(conversation["peer_delivered_message_id"])
         self.assertEqual(self.client.post(f"{self.url}/messages/{first['id']}/delivered", headers=recipient_headers).status_code, 204)
         conversation = self.client.get(self.url, headers=self.headers[0]).json()
         self.assertEqual(conversation["peer_delivered_message_id"], second["id"])
@@ -560,11 +685,24 @@ class ChatApiTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"{PREFIX}/conversations/{other.id}/messages?before={ids[0]}",
             headers=self.headers[0]).status_code, 422)
 
-    def test_reports_store_category_without_decrypted_content(self):
+    def test_report_stores_only_explicitly_selected_message_evidence(self):
         response = self.client.post(f"{self.url}/report", headers=self.headers[0], json={"reason": "fraud"})
         self.assertEqual(response.status_code, 201)
         self.assertEqual(self.db.get(ChatReport, response.json()["id"]).reason, "fraud")
         self.assertEqual(self.client.post(f"{self.url}/report", headers=self.headers[0], json={"reason": "fraud", "message_text": "private"}).status_code, 422)
+        message = self.send().json()
+        submitted = self.client.post(f"{self.url}/report", headers=self.headers[1], json={
+            "reason": "harassment",
+            "evidence": [{"message_id": message["id"], "text": "Only the message I chose"}],
+        })
+        self.assertEqual(submitted.status_code, 201, submitted.text)
+        record = self.db.get(ChatReport, submitted.json()["id"])
+        self.assertEqual(record.selected_evidence[0]["message_id"], message["id"])
+        self.assertEqual(record.selected_evidence[0]["text"], "Only the message I chose")
+        self.assertEqual(self.client.post(f"{self.url}/report", headers=self.headers[2], json={
+            "reason": "harassment",
+            "evidence": [{"message_id": message["id"], "text": "forged"}],
+        }).status_code, 404)
 
 
 class ChatSchemaMigrationTests(unittest.TestCase):
@@ -608,6 +746,7 @@ class ChatSchemaMigrationTests(unittest.TestCase):
         database_module.engine = engine
         try:
             database_module.migrate_chat_schema()
+            database_module.migrate_chat_schema()
         finally:
             database_module.engine = original_engine
 
@@ -623,7 +762,8 @@ class ChatSchemaMigrationTests(unittest.TestCase):
             user_columns = {item["name"] for item in inspect(connection).get_columns("users")}
             self.assertTrue({"hide_presence", "last_seen_at"}.issubset(user_columns))
             message_columns = {item["name"] for item in inspect(connection).get_columns("chat_messages")}
-            self.assertTrue({"attachment_ids", "delivered_at", "read_at"}.issubset(message_columns))
+            self.assertTrue({"attachment_ids", "delivered_at", "read_at", "envelope_sha256",
+                             "payload_expires_at", "payload_purged_at", "payload_expired_at"}.issubset(message_columns))
         engine.dispose()
 
 if __name__ == "__main__":

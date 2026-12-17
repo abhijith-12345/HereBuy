@@ -104,7 +104,9 @@ data class ChatMessage(
     val signature: String,
     @SerialName("created_at") val createdAt: String,
     @SerialName("delivered_at") val deliveredAt: String? = null,
-    @SerialName("read_at") val readAt: String? = null
+    @SerialName("read_at") val readAt: String? = null,
+    @SerialName("payload_available") val payloadAvailable: Boolean = true,
+    @SerialName("payload_expired_at") val payloadExpiredAt: String? = null
 )
 
 @Serializable
@@ -175,7 +177,9 @@ data class ChatAttachment(
     @SerialName("recipient_ciphertext_sha256") val recipientCiphertextSha256: String,
     val ciphertext: String,
     val signature: String,
-    @SerialName("created_at") val createdAt: String
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("payload_available") val payloadAvailable: Boolean = true,
+    @SerialName("payload_expired_at") val payloadExpiredAt: String? = null
 )
 
 @Serializable
@@ -365,7 +369,23 @@ data class PrivatePickupPoint(
 data class ChatReadRequest(@SerialName("message_id") val messageId: String)
 
 @Serializable
+data class ChatDeliveryAckRequest(@SerialName("durable_local_storage") val durableLocalStorage: Boolean)
+
+@Serializable
+data class ChatDeliveryBatchAckRequest(
+    @SerialName("durable_local_storage") val durableLocalStorage: Boolean,
+    @SerialName("message_ids") val messageIds: List<String>
+)
+
+@Serializable
 data class ChatBlockRequest(val blocked: Boolean)
 
 @Serializable
-data class ChatReportRequest(val reason: String)
+data class ChatReportRequest(val reason: String, val evidence: List<ChatReportEvidence> = emptyList())
+
+@Serializable
+data class ChatReportEvidence(
+    @SerialName("message_id") val messageId: String,
+    val text: String,
+    @SerialName("attachment_ids") val attachmentIds: List<String> = emptyList()
+)

@@ -163,9 +163,18 @@ class ChatMessage(Base):
     ciphertext_for_sender: Mapped[str] = mapped_column(Text, nullable=False)
     ciphertext_for_recipient: Mapped[str] = mapped_column(Text, nullable=False)
     signature: Mapped[str] = mapped_column(String(1024), nullable=False)
+    # Digest retains idempotent retry checks after the encrypted envelope is erased.
+    envelope_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payload_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    payload_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payload_expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def payload_available(self) -> bool:
+        return bool(self.ciphertext_for_sender or self.ciphertext_for_recipient)
 
 
 class ChatAttachment(Base):
@@ -190,6 +199,9 @@ class ChatAttachment(Base):
     signature: Mapped[str] = mapped_column(String(1024), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    payload_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    payload_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payload_expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ChatReadState(Base):
@@ -218,12 +230,13 @@ class ChatBlock(Base):
 
 
 class ChatReport(Base):
-    """Reports contain a category and conversation reference, never decrypted messages."""
+    """Reports retain only content that a participant explicitly selected as evidence."""
     __tablename__ = "chat_reports"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     conversation_id: Mapped[str] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False)
     reporter_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     reason: Mapped[str] = mapped_column(String(40), nullable=False)
+    selected_evidence: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

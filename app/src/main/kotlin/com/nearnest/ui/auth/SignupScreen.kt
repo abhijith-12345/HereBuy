@@ -54,7 +54,7 @@ class SignupScreen(
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(24), dp(28), dp(24), dp(28))
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
                 cornerRadius = 0f
             }
             elevation = 0f
@@ -63,14 +63,14 @@ class SignupScreen(
         content.addView(TextView(activity).apply {
             text = "HereBuy"
             textSize = 28f
-            setTextColor(Color.rgb(15, 72, 45))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_primary_emerald))
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, -2))
         content.addView(TextView(activity).apply {
             text = "Create your account to find good things close to home."
             textSize = 15f
-            setTextColor(Color.rgb(91, 111, 96))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
@@ -85,7 +85,7 @@ class SignupScreen(
             text = "Not set"
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.rgb(124, 145, 128))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
         }
         val strengthHeader = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -94,7 +94,7 @@ class SignupScreen(
             addView(TextView(activity).apply {
                 text = "Password strength"
                 textSize = 13f
-                setTextColor(Color.rgb(91, 111, 96))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(strengthValue, LinearLayout.LayoutParams(-2, -2))
         }
@@ -103,7 +103,7 @@ class SignupScreen(
         val strengthSegments = List(4) {
             View(activity).apply {
                 background = GradientDrawable().apply {
-                    setColor(Color.rgb(229, 234, 230))
+                    setColor(activity.getColor(com.nearnest.R.color.hb_border))
                     cornerRadius = dp(3).toFloat()
                 }
             }
@@ -123,7 +123,7 @@ class SignupScreen(
         val strengthHint = TextView(activity).apply {
             text = "Use 8+ characters, uppercase and lowercase, a number, and a symbol."
             textSize = 12f
-            setTextColor(Color.rgb(124, 145, 128))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             visibility = View.GONE
         }
         content.addView(strengthHint, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
@@ -140,11 +140,11 @@ class SignupScreen(
                 strengthHint.visibility = feedbackVisibility
                 val score = listOf(value.length >= 8, value.any(Char::isUpperCase) && value.any(Char::isLowerCase), value.any(Char::isDigit), value.any { !it.isLetterOrDigit() }).count { it }
                 val strengthColor = when {
-                    value.isEmpty() -> Color.rgb(124, 145, 128)
-                    score <= 1 -> Color.rgb(185, 68, 54)
-                    score == 2 -> Color.rgb(220, 154, 35)
-                    score == 3 -> Color.rgb(60, 128, 176)
-                    else -> Color.rgb(20, 122, 67)
+                    value.isEmpty() -> activity.getColor(com.nearnest.R.color.hb_text_secondary)
+                    score <= 1 -> activity.getColor(com.nearnest.R.color.hb_error_text)
+                    score == 2 -> activity.getColor(com.nearnest.R.color.hb_pending_text)
+                    score == 3 -> activity.getColor(com.nearnest.R.color.hb_primary_emerald)
+                    else -> activity.getColor(com.nearnest.R.color.hb_deep_emerald)
                 }
                 strengthValue.text = when {
                     value.isEmpty() -> "Not set"
@@ -155,7 +155,7 @@ class SignupScreen(
                 }
                 strengthValue.setTextColor(strengthColor)
                 strengthSegments.forEachIndexed { index, segment ->
-                    val segmentColor = if (index < score) strengthColor else Color.rgb(229, 234, 230)
+                    val segmentColor = if (index < score) strengthColor else activity.getColor(com.nearnest.R.color.hb_border)
                     segment.background = GradientDrawable().apply {
                         setColor(segmentColor)
                         cornerRadius = dp(3).toFloat()
@@ -168,7 +168,7 @@ class SignupScreen(
 
         statusText = TextView(activity).apply {
             textSize = 13f
-            setTextColor(Color.rgb(73, 97, 78))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             visibility = View.GONE
         }
         content.addView(statusText, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
@@ -180,7 +180,7 @@ class SignupScreen(
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.rgb(20, 122, 67))
+                setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 cornerRadius = dp(12).toFloat()
             }
             setOnClickListener { submit() }
@@ -193,12 +193,12 @@ class SignupScreen(
             addView(TextView(activity).apply {
                 text = "Already have an account?"
                 textSize = 15f
-                setTextColor(Color.rgb(91, 111, 96))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             })
             addView(TextView(activity).apply {
                 text = "Sign in"
                 textSize = 15f
-                setTextColor(Color.rgb(20, 122, 67))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 isClickable = true
                 isFocusable = true
                 contentDescription = "Sign in"
@@ -209,7 +209,7 @@ class SignupScreen(
 
         val scrollView = SignupScrollView(activity).apply {
             isFillViewport = true
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
             isVerticalScrollBarEnabled = false
             clipToPadding = false
             addView(FrameLayout(activity).apply {
@@ -275,16 +275,16 @@ class SignupScreen(
     private fun inputField(hintText: String, inputTypeValue: Int) = EditText(activity).apply {
         hint = hintText
         textSize = 16f
-        setTextColor(Color.rgb(35, 49, 39))
-        setHintTextColor(Color.rgb(124, 145, 128))
+        setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
+        setHintTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
         inputType = inputTypeValue
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         setSingleLine(true)
         setPadding(dp(14), 0, dp(14), 0)
         background = GradientDrawable().apply {
-            setColor(Color.rgb(248, 251, 247))
+            setColor(activity.getColor(com.nearnest.R.color.hb_composer_background))
             cornerRadius = dp(12).toFloat()
-            setStroke(dp(1), Color.rgb(210, 226, 211))
+            setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
         }
     }
 
@@ -322,7 +322,7 @@ class SignupScreen(
     /** Displays a user-facing status or form validation message. */
     private fun showMessage(message: String, isError: Boolean) {
         statusText.text = message
-        statusText.setTextColor(if (isError) Color.rgb(179, 49, 49) else Color.rgb(73, 97, 78))
+        statusText.setTextColor(if (isError) activity.getColor(com.nearnest.R.color.hb_error_text) else activity.getColor(com.nearnest.R.color.hb_text_secondary))
         statusText.visibility = View.VISIBLE
     }
 

@@ -43,7 +43,7 @@ class AuthScreen(
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(24), dp(28), dp(24), dp(28))
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
                 cornerRadius = 0f
             }
             elevation = 0f
@@ -53,7 +53,7 @@ class AuthScreen(
         content.addView(TextView(activity).apply {
             text = "HereBuy"
             textSize = 28f
-            setTextColor(Color.rgb(15, 72, 45))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_primary_emerald))
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, -2))
@@ -61,7 +61,7 @@ class AuthScreen(
         content.addView(TextView(activity).apply {
             text = "Sign in to find good things close to home."
             textSize = 15f
-            setTextColor(Color.rgb(91, 111, 96))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
@@ -80,7 +80,7 @@ class AuthScreen(
         content.addView(TextView(activity).apply {
             text = "Forgot password?"
             textSize = 15f
-            setTextColor(Color.rgb(20, 122, 67))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
@@ -95,7 +95,7 @@ class AuthScreen(
 
         statusText = TextView(activity).apply {
             textSize = 13f
-            setTextColor(Color.rgb(73, 97, 78))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             visibility = View.GONE
         }
         content.addView(statusText, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
@@ -107,7 +107,7 @@ class AuthScreen(
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.rgb(20, 122, 67))
+                setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 cornerRadius = dp(12).toFloat()
             }
             setOnClickListener { submit() }
@@ -117,7 +117,7 @@ class AuthScreen(
         content.addView(TextView(activity).apply {
             text = "────────  or continue with  ────────"
             textSize = 13f
-            setTextColor(Color.rgb(120, 137, 123))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             gravity = Gravity.CENTER
             setPadding(0, dp(16), 0, dp(4))
         }, LinearLayout.LayoutParams(-1, -2))
@@ -137,8 +137,8 @@ class AuthScreen(
                 clipToPadding = false
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), Color.rgb(218, 226, 220))
+                    setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
+                    setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
                 }
                 contentDescription = "Continue with $provider"
                 isClickable = true
@@ -162,12 +162,12 @@ class AuthScreen(
             addView(TextView(activity).apply {
                 text = "New to HereBuy?"
                 textSize = 15f
-                setTextColor(Color.rgb(91, 111, 96))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             })
             addView(TextView(activity).apply {
                 text = "Create account"
                 textSize = 15f
-                setTextColor(Color.rgb(20, 122, 67))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 isClickable = true
                 isFocusable = true
                 contentDescription = "Create account"
@@ -178,7 +178,7 @@ class AuthScreen(
 
         return ScrollView(activity).apply {
             isFillViewport = true
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
             isVerticalScrollBarEnabled = false
             addView(FrameLayout(activity).apply {
                 foregroundGravity = Gravity.CENTER
@@ -219,16 +219,16 @@ class AuthScreen(
     private fun inputField(hintText: String, inputTypeValue: Int) = EditText(activity).apply {
         hint = hintText
         textSize = 16f
-        setTextColor(Color.rgb(35, 49, 39))
-        setHintTextColor(Color.rgb(124, 145, 128))
+        setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
+        setHintTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
         inputType = inputTypeValue
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         setSingleLine(true)
         setPadding(dp(14), 0, dp(14), 0)
         background = GradientDrawable().apply {
-            setColor(Color.rgb(248, 251, 247))
+            setColor(activity.getColor(com.nearnest.R.color.hb_composer_background))
             cornerRadius = dp(12).toFloat()
-            setStroke(dp(1), Color.rgb(210, 226, 211))
+            setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
         }
     }
 
@@ -270,7 +270,7 @@ class AuthScreen(
     /** Displays a user-facing status or form validation message. */
     fun showMessage(message: String, isError: Boolean = false) {
         statusText.text = message
-        statusText.setTextColor(if (isError) Color.rgb(179, 49, 49) else Color.rgb(73, 97, 78))
+        statusText.setTextColor(if (isError) activity.getColor(com.nearnest.R.color.hb_error_text) else activity.getColor(com.nearnest.R.color.hb_text_secondary))
         statusText.visibility = View.VISIBLE
     }
 

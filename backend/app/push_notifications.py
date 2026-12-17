@@ -109,6 +109,30 @@ def notify_chat_message(
             logger.exception("Could not send chat push")
 
 
+def notify_chat_delivery_failure(db: Session, message_record: ChatMessage) -> None:
+    """Best-effort generic failure notice, with no message content in the push payload."""
+    messaging = _messaging_module()
+    if messaging is None:
+        return
+    devices = db.scalars(select(PushDevice).where(PushDevice.user_id == message_record.sender_id)).all()
+    for device in devices:
+        push = messaging.Message(
+            token=device.token,
+            data={
+                "kind": "chat_delivery_failed",
+                "title": "Message not delivered",
+                "body": "A message expired before it could be delivered.",
+                "conversation_id": message_record.conversation_id,
+                "message_id": message_record.id,
+            },
+            android=messaging.AndroidConfig(priority="normal"),
+        )
+        try:
+            messaging.send(push, app=_firebase_app)
+        except Exception:
+            logger.exception("Could not send chat delivery failure push")
+
+
 def notify_marketplace_event(db: Session, conversation_id: str, event_type: str, event_id: str) -> None:
     """Alerts both enquiry participants with opaque identifiers and no offer notes or coordinates."""
     messaging = _messaging_module()

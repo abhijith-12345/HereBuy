@@ -60,7 +60,7 @@ class ProfileScreen(
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, 0, dp(bottomBarHeightDp + 24))
-            setBackgroundColor(Color.rgb(239, 248, 241))
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
         }
 
         content.addView(accountCard(), LinearLayout.LayoutParams(-1, dp(250)))
@@ -92,7 +92,7 @@ class ProfileScreen(
 
         return ScrollView(activity).apply {
             isFillViewport = true
-            setBackgroundColor(Color.rgb(239, 248, 241))
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
             isVerticalScrollBarEnabled = false
             addView(content, FrameLayout.LayoutParams(-1, -2))
         }
@@ -110,22 +110,22 @@ class ProfileScreen(
             addView(TextView(activity).apply {
                 text = "✉   ${currentUser.email}"
                 textSize = 13f
-                setTextColor(Color.rgb(35, 48, 40))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
                 maxLines = 1
             })
             addView(TextView(activity).apply {
                 text = "☎   Phone number"
                 textSize = 13f
-                setTextColor(Color.rgb(35, 48, 40))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
                 setPadding(0, dp(10), 0, 0)
             })
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        View(activity).apply { setBackgroundColor(Color.rgb(225, 230, 226)) }
+        View(activity).apply { setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_border)) }
             .also { addView(it, LinearLayout.LayoutParams(dp(1), dp(48))) }
         addView(TextView(activity).apply {
             text = "⌖   Location\\n      Edit"
             textSize = 13f
-            setTextColor(Color.rgb(20, 105, 59))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             setPadding(dp(12), 0, 0, 0)
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
@@ -143,9 +143,9 @@ class ProfileScreen(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(9), dp(12), dp(9))
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
                 cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.rgb(232, 235, 233))
+                setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
             }
             elevation = dp(1).toFloat()
             isClickable = true
@@ -154,10 +154,10 @@ class ProfileScreen(
             addView(TextView(activity).apply {
                 text = icon
                 textSize = 25f
-                setTextColor(Color.rgb(20, 122, 67))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 gravity = Gravity.CENTER
                 background = GradientDrawable().apply {
-                    setColor(Color.rgb(239, 248, 241))
+                    setColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
                     cornerRadius = dp(12).toFloat()
                 }
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -173,14 +173,14 @@ class ProfileScreen(
                 addView(TextView(activity).apply {
                     text = description
                     textSize = 12f
-                    setTextColor(Color.rgb(85, 91, 87))
+                    setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
                     maxLines = 1
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
             }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(TextView(activity).apply {
                 text = "›"
                 textSize = 27f
-                setTextColor(Color.rgb(50, 55, 52))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
             })
         }
 
@@ -191,7 +191,7 @@ class ProfileScreen(
         header.addView(TextView(activity).apply {
             text = "Profile"
             textSize = 26f
-            setTextColor(Color.rgb(24, 42, 31))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
         }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             leftMargin = dp(22)
@@ -200,11 +200,11 @@ class ProfileScreen(
         header.addView(TextView(activity).apply {
             text = "✎  Edit profile"
             textSize = 13f
-            setTextColor(Color.rgb(20, 105, 59))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(7), dp(10), dp(7))
             background = GradientDrawable().apply {
-                setColor(Color.argb(225, 255, 255, 255))
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
                 cornerRadius = dp(18).toFloat()
             }
             isClickable = true
@@ -216,7 +216,7 @@ class ProfileScreen(
         })
         val whiteBase = View(activity).apply {
             background = GradientDrawable().apply {
-                setColor(Color.rgb(239, 248, 241))
+                setColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
                 cornerRadii = floatArrayOf(dp(26).toFloat(), dp(26).toFloat(), dp(26).toFloat(), dp(26).toFloat(), 0f, 0f, 0f, 0f)
             }
         }
@@ -232,7 +232,7 @@ class ProfileScreen(
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.rgb(20, 122, 67))
+                setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 setStroke(dp(4), Color.WHITE)
             }
         }, FrameLayout.LayoutParams(avatarSize, avatarSize, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
@@ -240,7 +240,7 @@ class ProfileScreen(
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
                 setStroke(dp(4), Color.WHITE)
             }
             clipToOutline = true
@@ -254,8 +254,8 @@ class ProfileScreen(
             setColorFilter(Color.BLACK)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-                setStroke(dp(2), Color.rgb(20, 122, 67))
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
+                setStroke(dp(2), activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             }
             setPadding(dp(7), dp(7), dp(7), dp(7))
             contentDescription = "Change profile picture"
@@ -279,7 +279,7 @@ class ProfileScreen(
         header.addView(TextView(activity).apply {
             text = currentUser.displayName
             textSize = 16f
-            setTextColor(Color.rgb(65, 75, 70))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             gravity = Gravity.CENTER
         }, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(176) })
         header.addView(TextView(activity).apply {
@@ -290,7 +290,7 @@ class ProfileScreen(
             setPadding(dp(15), dp(7), dp(15), dp(7))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                setColor(Color.rgb(27, 137, 72))
+                setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 cornerRadius = dp(22).toFloat()
             }
             isClickable = true
@@ -314,7 +314,7 @@ class ProfileScreen(
         gravity = Gravity.CENTER
         setPadding(dp(6), dp(10), dp(6), dp(10))
         background = GradientDrawable().apply {
-            setColor(Color.rgb(239, 248, 241))
+            setColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
             cornerRadius = dp(18).toFloat()
         }
         val metrics = listOf(
@@ -331,14 +331,14 @@ class ProfileScreen(
                 addView(TextView(activity).apply {
                     text = value
                     textSize = 16f
-                    setTextColor(Color.rgb(29, 43, 34))
+                    setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
                     gravity = Gravity.CENTER
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
                 addView(TextView(activity).apply {
                     text = label
                     textSize = 10f
-                    setTextColor(Color.rgb(75, 88, 79))
+                    setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
                     gravity = Gravity.CENTER
                     maxLines = 2
                 }, LinearLayout.LayoutParams(-1, -2))
@@ -350,7 +350,7 @@ class ProfileScreen(
     private class MetricSymbolView(context: android.content.Context, private val kind: Kind) : View(context) {
         enum class Kind { PURCHASES, SALES, CONVERSATIONS, RATING }
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(20, 122, 67)
+            color = context.getColor(com.nearnest.R.color.hb_deep_emerald)
             style = Paint.Style.STROKE
             strokeWidth = resources.displayMetrics.density * 2.8f
             strokeCap = Paint.Cap.ROUND
@@ -411,20 +411,20 @@ class ProfileScreen(
             val w = width.toFloat()
             val h = height.toFloat()
             paint.shader = android.graphics.LinearGradient(0f, 0f, 0f, h,
-                Color.rgb(227, 245, 230), Color.rgb(191, 228, 183), android.graphics.Shader.TileMode.CLAMP)
+                activity.getColor(com.nearnest.R.color.hb_light_sage), activity.getColor(com.nearnest.R.color.hb_light_sage), android.graphics.Shader.TileMode.CLAMP)
             canvas.drawRect(0f, 0f, w, h, paint)
             paint.shader = null
-            paint.color = Color.rgb(172, 219, 160)
+            paint.color = activity.getColor(com.nearnest.R.color.hb_primary_emerald)
             canvas.drawPath(Path().apply {
                 moveTo(0f, h * .66f); cubicTo(w * .2f, h * .48f, w * .32f, h * .82f, w * .52f, h * .61f)
                 cubicTo(w * .72f, h * .42f, w * .82f, h * .72f, w, h * .52f); lineTo(w, h); lineTo(0f, h); close()
             }, paint)
-            paint.color = Color.rgb(137, 204, 128)
+            paint.color = activity.getColor(com.nearnest.R.color.hb_secondary_sage)
             canvas.drawPath(Path().apply {
                 moveTo(0f, h * .79f); cubicTo(w * .24f, h * .62f, w * .4f, h * .88f, w * .62f, h * .73f)
                 cubicTo(w * .8f, h * .61f, w * .9f, h * .78f, w, h * .68f); lineTo(w, h); lineTo(0f, h); close()
             }, paint)
-            paint.color = Color.rgb(64, 146, 71)
+            paint.color = activity.getColor(com.nearnest.R.color.hb_primary_emerald)
             for (x in floatArrayOf(w * .07f, w * .13f, w * .82f, w * .91f)) {
                 canvas.drawRect(x - dp(1), h * .47f, x + dp(1), h * .68f, paint)
                 canvas.drawOval(x - dp(10), h * .42f, x + dp(10), h * .59f, paint)
@@ -437,13 +437,13 @@ class ProfileScreen(
         addView(TextView(activity).apply {
             text = title
             textSize = 16f
-            setTextColor(Color.rgb(40, 52, 64))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
         }, LinearLayout.LayoutParams(-1, -2))
         addView(TextView(activity).apply {
             text = description
             textSize = 14f
-            setTextColor(Color.rgb(95, 111, 126))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             setLineSpacing(dp(3).toFloat(), 1f)
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
     }
@@ -453,9 +453,9 @@ class ProfileScreen(
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(16), dp(16), dp(16))
         background = GradientDrawable().apply {
-            setColor(Color.WHITE)
+            setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
             cornerRadius = dp(16).toFloat()
-            setStroke(dp(1), Color.rgb(226, 232, 238))
+            setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
         }
         elevation = dp(1).toFloat()
     }
@@ -469,11 +469,11 @@ class ProfileScreen(
         text = label
         setOnClickListener { onClick() }
         if (destructive) {
-            setTextColor(Color.rgb(184, 51, 51))
-            backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(255, 241, 241))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_error_text))
+            backgroundTintList = android.content.res.ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_error_background))
         } else {
-            setTextColor(Color.rgb(24, 111, 180))
-            backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(236, 245, 252))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_primary_emerald))
+            backgroundTintList = android.content.res.ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_light_sage))
         }
     }
 

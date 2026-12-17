@@ -27,20 +27,20 @@ class ListingNotificationsScreen(
     fun createView(): View {
         val page = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(241, 247, 241))
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
         }
         page.addView(TextView(activity).apply {
             text = "Notifications"
             textSize = 22f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(24, 67, 42))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
             setPadding(dp(20), dp(18), dp(20), dp(14))
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
         }, LinearLayout.LayoutParams(-1, -2))
 
         status = TextView(activity).apply {
             textSize = 13f
-            setTextColor(Color.rgb(83, 101, 117))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             setPadding(dp(20), dp(16), dp(20), dp(10))
         }
         page.addView(status, LinearLayout.LayoutParams(-1, -2))
@@ -82,7 +82,7 @@ class ListingNotificationsScreen(
             content.addView(TextView(activity).apply {
                 text = "No new nearby item alerts yet. New available listings will appear here."
                 textSize = 15f
-                setTextColor(Color.rgb(83, 101, 117))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
                 setPadding(dp(4), dp(8), dp(4), dp(8))
             })
             return
@@ -96,27 +96,27 @@ class ListingNotificationsScreen(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
                 cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), Color.rgb(226, 232, 237))
+                setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
             }
         }
         card.addView(TextView(activity).apply {
             text = listing.title
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(24, 67, 42))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
         })
         card.addView(TextView(activity).apply {
             text = "₹${"%.2f".format(listing.price)}  ·  ${listing.category}  ·  ${"%.1f".format(listing.distanceMeters / 1_000.0)} km away"
             textSize = 14f
-            setTextColor(Color.rgb(24, 130, 91))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             setPadding(0, dp(6), 0, 0)
         })
         if (listing.pickupArea.isNotBlank()) card.addView(TextView(activity).apply {
             text = "Pickup: ${listing.pickupArea}"
             textSize = 13f
-            setTextColor(Color.rgb(108, 122, 135))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             setPadding(0, dp(6), 0, 0)
         })
         content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })

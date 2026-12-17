@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppLaunchTheme" parent="AppTheme">
-        <item name="android:windowSplashScreenBackground">#061925</item>
+        <item name="android:windowSplashScreenBackground">@color/hb_primary_emerald</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_empty</item>
         <item name="android:windowSplashScreenAnimationDuration">0</item>
     </style>

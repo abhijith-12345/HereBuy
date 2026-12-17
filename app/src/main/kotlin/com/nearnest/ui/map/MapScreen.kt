@@ -82,7 +82,7 @@ class MapScreen(private val activity: Activity) {
     fun createView(savedInstanceState: Bundle?): View {
         MapLibre.getInstance(activity)
 
-        val root = FrameLayout(activity).apply { setBackgroundColor(Color.rgb(234, 244, 252)) }
+        val root = FrameLayout(activity).apply { setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background)) }
         mapRoot = root
         mapView = MapView(activity)
         mapView.onCreate(savedInstanceState)
@@ -96,7 +96,7 @@ class MapScreen(private val activity: Activity) {
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(11), dp(16), dp(11))
             background = GradientDrawable().apply {
-                setColor(Color.rgb(35, 55, 45))
+                setColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
                 cornerRadius = dp(24).toFloat()
             }
             elevation = dp(4).toFloat()
@@ -108,7 +108,7 @@ class MapScreen(private val activity: Activity) {
             setImageResource(R.drawable.ic_my_location)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
             }
             elevation = dp(5).toFloat()
             setPadding(dp(if (compactControls) 9 else 12), dp(if (compactControls) 9 else 12), dp(if (compactControls) 9 else 12), dp(if (compactControls) 9 else 12))
@@ -343,7 +343,7 @@ class MapScreen(private val activity: Activity) {
             addView(TextView(activity).apply {
                 text = listing.title
                 textSize = 17f
-                setTextColor(Color.rgb(15, 72, 45))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_primary_emerald))
                 typeface = Typeface.DEFAULT_BOLD
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -351,18 +351,18 @@ class MapScreen(private val activity: Activity) {
             addView(TextView(activity).apply {
                 text = price
                 textSize = 16f
-                setTextColor(Color.rgb(20, 122, 67))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                 typeface = Typeface.DEFAULT_BOLD
             })
             addView(TextView(activity).apply {
                 text = availability
                 textSize = 12f
-                setTextColor(Color.rgb(75, 97, 81))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             })
             addView(TextView(activity).apply {
                 text = distance
                 textSize = 13f
-                setTextColor(Color.rgb(75, 97, 81))
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             })
         }
         val card = LinearLayout(activity).apply {
@@ -372,9 +372,9 @@ class MapScreen(private val activity: Activity) {
             elevation = dp(8).toFloat()
             isClickable = true
             background = GradientDrawable().apply {
-                setColor(Color.rgb(248, 252, 247))
+                setColor(activity.getColor(com.nearnest.R.color.hb_composer_background))
                 cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), Color.rgb(209, 226, 211))
+                setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
             }
             addView(details, LinearLayout.LayoutParams(0, -2, 1f))
             addView(Button(activity).apply {
@@ -385,7 +385,7 @@ class MapScreen(private val activity: Activity) {
                 background = android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(0x33FFFFFF),
                     GradientDrawable().apply {
-                        setColor(Color.rgb(20, 122, 67))
+                        setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
                         cornerRadius = dp(24).toFloat()
                     },
                     null
@@ -422,22 +422,22 @@ class MapScreen(private val activity: Activity) {
                 setPadding(0, 0, 0, dp(10))
             })
         }
-        addText(price, 24f, Color.rgb(20, 122, 67), bold = true)
+        addText(price, 24f, activity.getColor(com.nearnest.R.color.hb_price_highlight), bold = true)
         addText(when (listing.status.lowercase()) {
             "reserved" -> "Reserved"
             "unavailable" -> "Currently unavailable"
             else -> "${MarketplaceMoney.formatQuantity(listing.availableQuantity, listing.quantityUnit)} available"
-        }, 14f, Color.rgb(75, 97, 81), bold = true)
+        }, 14f, activity.getColor(com.nearnest.R.color.hb_text_secondary), bold = true)
         detailsListingId = listing.id
         detailsAvailability = content.getChildAt(content.childCount - 1) as? TextView
         addText(listOf(listing.category, distance, listing.pickupArea)
-            .filter { it.isNotBlank() }.joinToString(" · "), 14f, Color.rgb(75, 97, 81))
-        addText(listing.description.ifBlank { "No description provided." }, 16f, Color.rgb(35, 55, 45))
+            .filter { it.isNotBlank() }.joinToString(" · "), 14f, activity.getColor(com.nearnest.R.color.hb_text_secondary))
+        addText(listing.description.ifBlank { "No description provided." }, 16f, activity.getColor(com.nearnest.R.color.hb_text_primary))
         val photos = listing.photoUrls.mapIndexed { index, source ->
             val preview = android.widget.ImageView(activity).apply {
                 scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
                 contentDescription = "Listing photo ${index + 1}"
-                setBackgroundColor(Color.rgb(235, 243, 234))
+                setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_product_background))
             }
             content.addView(preview, LinearLayout.LayoutParams(-1, dp(220)).apply {
                 bottomMargin = dp(10)

@@ -62,6 +62,10 @@ class HomeScreen(
     private var activeMyListingsScreen: MyListingsScreen? = null
     private var activeMyListingsView: View? = null
     private var chatScreen: ChatScreen? = null
+    private var conversationOpen = false
+    private var savedChatStatusBarColor: Int? = null
+    private var savedChatNavigationBarColor: Int? = null
+    private var savedChatSystemUiFlags: Int? = null
     private var chatView: View? = null
     private var contentTopInset = 0
     private var contentBottomInset = 0
@@ -87,7 +91,7 @@ class HomeScreen(
 
     fun createView(savedInstanceState: Bundle?): View {
         val root = FrameLayout(activity).apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background))
         }
         val mapContent = mapScreen.createView(savedInstanceState)
         root.addView(mapContent, FrameLayout.LayoutParams(-1, -1))
@@ -283,23 +287,23 @@ class HomeScreen(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), 0, dp(14), 0)
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
                 cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), Color.rgb(220, 228, 236))
+                setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
             }
             elevation = dp(3).toFloat()
         }
         val searchIcon = ImageView(activity).apply {
             setImageResource(R.drawable.ic_search)
-            imageTintList = ColorStateList.valueOf(Color.rgb(91, 111, 130))
+            imageTintList = ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             contentDescription = "Search"
         }
         searchBar.addView(searchIcon, LinearLayout.LayoutParams(dp(22), dp(22)))
         val searchInput = EditText(activity).apply {
             hint = "Search nearby items"
             textSize = 15f
-            setTextColor(Color.rgb(40, 52, 64))
-            setHintTextColor(Color.rgb(128, 139, 150))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
+            setHintTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             background = null
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_SEARCH
@@ -318,11 +322,11 @@ class HomeScreen(
         val mapSettingsButton = ImageButton(activity).apply {
             contentDescription = "Map filters"
             setImageResource(R.drawable.ic_map_filter)
-            imageTintList = ColorStateList.valueOf(Color.rgb(82, 97, 111))
+            imageTintList = ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.rgb(220, 228, 236))
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
+                setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
             }
             elevation = dp(4).toFloat()
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -366,8 +370,8 @@ class HomeScreen(
             imageTintList = null
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.rgb(220, 228, 236))
+                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
+                setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
             }
             elevation = dp(4).toFloat()
             val iconPadding = if (compact) 10 else 12
@@ -472,6 +476,8 @@ class HomeScreen(
         if (contentKeyboardInset > 0) {
             // The keyboard covers bottom navigation; place the composer directly above it.
             maxOf(contentBottomInset, contentKeyboardInset)
+        } else if (conversationOpen) {
+            contentBottomInset
         } else {
             contentBottomInset + dp(navigationBar.preferredHeightDp)
         }
@@ -625,6 +631,35 @@ class HomeScreen(
             repository = chatRepository,
             onExploreMap = { bottomNavigationBar?.selectDestination(BottomNavBar.Destination.HOME) },
             onUnreadCountChanged = { bottomNavigationBar?.setChatCount(it) },
+            onConversationVisibilityChanged = { open ->
+                if (conversationOpen != open) {
+                    conversationOpen = open
+                    if (open) {
+                        savedChatStatusBarColor = activity.window.statusBarColor
+                        savedChatNavigationBarColor = activity.window.navigationBarColor
+                        savedChatSystemUiFlags = activity.window.decorView.systemUiVisibility
+                        activity.window.statusBarColor = activity.getColor(R.color.hb_header_background)
+                        activity.window.navigationBarColor = activity.getColor(R.color.hb_screen_background)
+                        var flags = activity.window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                        activity.window.decorView.systemUiVisibility = flags
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            activity.window.insetsController?.setSystemBarsAppearance(
+                                0, android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
+                        }
+                    } else {
+                        savedChatStatusBarColor?.let { activity.window.statusBarColor = it }
+                        savedChatNavigationBarColor?.let { activity.window.navigationBarColor = it }
+                        savedChatSystemUiFlags?.let { activity.window.decorView.systemUiVisibility = it }
+                    }
+                    bottomNavigationBar?.let { navigation ->
+                        if (selectedDestination == BottomNavBar.Destination.CHAT) {
+                            navigation.visibility = if (open) View.GONE else View.VISIBLE
+                        }
+                        chatView?.setPadding(0, contentTopInset, 0, chatBottomPadding(navigation))
+                    }
+                }
+            },
             onChatPreviewPreferenceChanged = {
                 registeredPushSettings = null
                 restartAlertPolling()

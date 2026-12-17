@@ -19,6 +19,7 @@ from app.routers import auth, chat, listings, marketplace, notifications, pickup
 from app import models  # noqa: F401 - registers SQLAlchemy models on Base
 from app.marketplace import sweep_due_marketplace_state
 from app.routers.pickups import sweep_expired_pickup_proposals, sweep_pickup_reminders
+from app.chat_retention import sweep_expired_chat_payloads
 
 api_logger = logging.getLogger("herebuy.api")
 api_logger.setLevel(logging.INFO)
@@ -37,6 +38,7 @@ async def _marketplace_expiry_loop() -> None:
             await asyncio.to_thread(sweep_due_marketplace_state)
             await asyncio.to_thread(sweep_expired_pickup_proposals)
             await asyncio.to_thread(sweep_pickup_reminders)
+            await asyncio.to_thread(sweep_expired_chat_payloads)
         except Exception:
             api_logger.exception("Marketplace expiry sweep failed; it will retry")
 
@@ -54,6 +56,7 @@ async def lifespan(_: FastAPI):
     await asyncio.to_thread(sweep_due_marketplace_state)
     await asyncio.to_thread(sweep_expired_pickup_proposals)
     await asyncio.to_thread(sweep_pickup_reminders)
+    await asyncio.to_thread(sweep_expired_chat_payloads)
     expiry_task = asyncio.create_task(_marketplace_expiry_loop())
     try:
         yield

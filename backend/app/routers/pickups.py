@@ -12,6 +12,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.chat_authorization import require_conversation
 from app.chat_threads import thread_ids
 from app.database import SessionLocal, get_db
 from app.dependencies import get_current_user
@@ -44,9 +45,7 @@ def _canonical_key(value: str) -> str:
 
 
 def _conversation(conversation_id: str, user: User, db: Session) -> ChatConversation:
-    conversation = db.get(ChatConversation, conversation_id)
-    if conversation is None or user.id not in (conversation.participant_a_id, conversation.participant_b_id):
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conversation = require_conversation(conversation_id, user, db)
     changes = expire_due_marketplace_records(db, conversation_id=conversation_id)
     if changes:
         db.commit()
@@ -209,6 +208,7 @@ def get_pickups(conversation_id: str, user: User = Depends(get_current_user),
 @router.post("/reservations/{reservation_id}/pickups", response_model=PickupAppointmentPublic, status_code=201)
 def propose_pickup(reservation_id: str, conversation_id: str, payload: PickupProposalCreate,
                    user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> PickupAppointmentPublic:
+    require_conversation(conversation_id, user, db, contact=True)
     conversation = _conversation(conversation_id, user, db)
     key = _canonical_key(payload.idempotency_key)
     existing = db.scalar(select(PickupAppointment).where(
@@ -267,6 +267,7 @@ def propose_pickup(reservation_id: str, conversation_id: str, payload: PickupPro
 
 def _transition_appointment(appointment_id: str, conversation_id: str, payload: PickupActionRequest,
                             user: User, db: Session, target: str) -> PickupAppointmentPublic:
+    require_conversation(conversation_id, user, db, contact=target == "CONFIRMED")
     conversation = _conversation(conversation_id, user, db)
     appointment = db.get(PickupAppointment, appointment_id)
     if appointment is None or appointment.conversation_id != conversation.id:
@@ -371,6 +372,7 @@ def get_extensions(reservation_id: str, conversation_id: str, user: User = Depen
 @router.post("/reservations/{reservation_id}/extensions", response_model=ReservationExtensionPublic, status_code=201)
 def request_extension(reservation_id: str, conversation_id: str, payload: ReservationExtensionCreate,
                       user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> ReservationExtensionPublic:
+    require_conversation(conversation_id, user, db, contact=True)
     _conversation(conversation_id, user, db)
     key = _canonical_key(payload.idempotency_key)
     existing = db.scalar(select(ReservationExtensionRequest).where(
@@ -409,6 +411,7 @@ def request_extension(reservation_id: str, conversation_id: str, payload: Reserv
 
 def _respond_extension(extension_id: str, conversation_id: str, payload: PickupActionRequest,
                        user: User, db: Session, approve: bool) -> ReservationExtensionPublic:
+    require_conversation(conversation_id, user, db, contact=approve)
     _conversation(conversation_id, user, db)
     item = db.get(ReservationExtensionRequest, extension_id)
     if item is None or item.conversation_id != conversation_id:
@@ -466,6 +469,7 @@ def get_pickup_locations(conversation_id: str, user: User = Depends(get_current_
 @router.post("/reservations/{reservation_id}/pickup-locations", response_model=SharedPickupLocationPublic, status_code=201)
 def share_pickup_location(reservation_id: str, conversation_id: str, payload: SharedPickupLocationCreate,
                           user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> SharedPickupLocationPublic:
+    require_conversation(conversation_id, user, db, contact=True)
     conversation = _conversation(conversation_id, user, db)
     key = _canonical_key(payload.idempotency_key)
     existing = db.scalar(select(SharedPickupLocation).where(

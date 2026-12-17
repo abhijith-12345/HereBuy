@@ -49,7 +49,7 @@ class PickupLocationPicker(
     /** Builds and returns this component's Android view hierarchy. */
     fun createView(): View {
         MapLibre.getInstance(activity)
-        val root = FrameLayout(activity).apply { setBackgroundColor(Color.WHITE) }
+        val root = FrameLayout(activity).apply { setBackgroundColor(activity.getColor(com.nearnest.R.color.hb_screen_background)) }
         mapView = MapView(activity)
         mapView.onCreate(null)
         root.addView(mapView, FrameLayout.LayoutParams(-1, -1))
@@ -63,13 +63,13 @@ class PickupLocationPicker(
         header.addView(TextView(activity).apply {
             text = "Choose pickup spot"
             textSize = 18f
-            setTextColor(Color.rgb(35, 51, 66))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_primary))
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         })
         header.addView(TextView(activity).apply {
             text = "Move the map until the marker is on the pickup point."
             textSize = 13f
-            setTextColor(Color.rgb(95, 111, 126))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             setPadding(0, dp(4), 0, 0)
         })
         root.addView(header, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
@@ -87,12 +87,12 @@ class PickupLocationPicker(
         footer.addView(TextView(activity).apply {
             text = "Only this pickup spot will be shared with buyers."
             textSize = 13f
-            setTextColor(Color.rgb(80, 98, 114))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
         })
         val currentLocationButton = Button(activity).apply {
             text = "Use my current location"
             isAllCaps = false
-            setTextColor(Color.rgb(20, 122, 67))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             setOnClickListener { moveToCurrentLocation() }
         }
         footer.addView(currentLocationButton, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(6) })
@@ -102,14 +102,14 @@ class PickupLocationPicker(
         }
         val cancelButton = Button(activity).apply {
             text = "Cancel"
-            setTextColor(Color.rgb(79, 94, 108))
+            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             setOnClickListener { onCancel() }
         }
         val useButton = Button(activity).apply {
             text = "Use this pickup spot"
             isEnabled = false
             setTextColor(Color.WHITE)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(20, 122, 67))
+            backgroundTintList = android.content.res.ColorStateList.valueOf(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
             setOnClickListener { selectedPoint?.let(onSelected) }
         }
         actions.addView(cancelButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply {
@@ -218,9 +218,9 @@ class PickupLocationPicker(
 
     /** Creates the shared rounded card background. */
     private fun roundedCard() = GradientDrawable().apply {
-        setColor(Color.WHITE)
+        setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
         cornerRadius = dp(16).toFloat()
-        setStroke(dp(1), Color.rgb(224, 232, 239))
+        setStroke(dp(1), activity.getColor(com.nearnest.R.color.hb_border))
     }
 
     /** Converts a density-independent pixel value to screen pixels. */
@@ -239,12 +239,12 @@ class PickupLocationPicker(
             val cx = width / 2f
             val cy = height / 2f - dp(6)
             paint.color = Color.WHITE
-            paint.setShadowLayer(dp(3).toFloat(), 0f, dp(2).toFloat(), Color.argb(75, 0, 0, 0))
+            paint.setShadowLayer(dp(3).toFloat(), 0f, dp(2).toFloat(), context.getColor(com.nearnest.R.color.hb_warm_shadow))
             canvas.drawCircle(cx, cy, dp(12).toFloat(), paint)
             paint.clearShadowLayer()
-            paint.color = Color.rgb(20, 122, 67)
+            paint.color = context.getColor(com.nearnest.R.color.hb_deep_emerald)
             canvas.drawCircle(cx, cy, dp(7).toFloat(), paint)
-            paint.color = Color.rgb(20, 122, 67)
+            paint.color = context.getColor(com.nearnest.R.color.hb_deep_emerald)
             paint.strokeWidth = dp(3).toFloat()
             canvas.drawLine(cx, cy + dp(12), cx, cy + dp(24), paint)
         }
