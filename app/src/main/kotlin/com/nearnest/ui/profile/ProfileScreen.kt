@@ -197,19 +197,32 @@ class ProfileScreen(
             leftMargin = dp(22)
             topMargin = dp(30)
         })
-        header.addView(TextView(activity).apply {
-            text = "✎  Edit profile"
-            textSize = 13f
-            setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
+        header.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setPadding(dp(13), dp(9), dp(15), dp(9))
             background = GradientDrawable().apply {
-                setColor(activity.getColor(com.nearnest.R.color.hb_card_background))
-                cornerRadius = dp(18).toFloat()
+                setColor(Color.WHITE)
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), Color.argb(90, 20, 122, 67))
             }
+            elevation = dp(2).toFloat()
+            addView(ImageView(activity).apply {
+                setImageResource(android.R.drawable.ic_menu_edit)
+                setColorFilter(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
+                contentDescription = null
+            }, LinearLayout.LayoutParams(dp(16), dp(16)))
+            addView(TextView(activity).apply {
+                text = "Edit profile"
+                textSize = 13f
+                setTextColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(7), 0, 0, 0)
+            })
             isClickable = true
             isFocusable = true
             contentDescription = "Edit profile"
+            setOnClickListener { EditProfileScreen(activity, currentUser).show() }
         }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
             rightMargin = dp(18)
             topMargin = dp(26)
@@ -282,17 +295,26 @@ class ProfileScreen(
             setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
             gravity = Gravity.CENTER
         }, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(176) })
-        header.addView(TextView(activity).apply {
-            text = "✓  Get verified"
-            textSize = 13f
-            setTextColor(activity.getColor(com.nearnest.R.color.hb_text_on_primary))
+        header.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(15), dp(7), dp(15), dp(7))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(activity.getColor(com.nearnest.R.color.hb_deep_emerald))
-                cornerRadius = dp(22).toFloat()
+            setPadding(dp(12), dp(6), dp(16), dp(6))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.rgb(48, 91, 170), Color.rgb(25, 52, 112))
+            ).apply {
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), Color.rgb(177, 220, 255))
             }
+            elevation = dp(3).toFloat()
+            addView(VerificationBadgeView(activity), LinearLayout.LayoutParams(dp(24), dp(24)))
+            addView(TextView(activity).apply {
+                text = "Get verified"
+                textSize = 13f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(7), 0, 0, 0)
+            })
             isClickable = true
             isFocusable = true
             contentDescription = "Get verified"
@@ -326,8 +348,8 @@ class ProfileScreen(
         metrics.forEach { (symbol, value, label) ->
             addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                addView(MetricSymbolView(activity, symbol), LinearLayout.LayoutParams(dp(46), dp(46)))
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                addView(MetricSymbolView(activity, symbol), LinearLayout.LayoutParams(dp(34), dp(34)))
                 addView(TextView(activity).apply {
                     text = value
                     textSize = 16f
@@ -337,12 +359,53 @@ class ProfileScreen(
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
                 addView(TextView(activity).apply {
                     text = label
-                    textSize = 10f
+                    textSize = 12f
                     setTextColor(activity.getColor(com.nearnest.R.color.hb_text_secondary))
                     gravity = Gravity.CENTER
                     maxLines = 2
                 }, LinearLayout.LayoutParams(-1, -2))
             }, LinearLayout.LayoutParams(0, -1, 1f))
+        }
+    }
+
+    /** Draws the glossy ticket-shaped verification checkmark. */
+    private inner class VerificationBadgeView(context: android.content.Context) : View(context) {
+        private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = resources.displayMetrics.density * 2.3f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val size = minOf(width, height).toFloat()
+            val cx = width / 2f
+            val cy = height / 2f
+            val outer = size * .48f
+            val inner = size * .40f
+            val ticket = Path()
+            for (point in 0 until 24) {
+                val angle = Math.PI * point / 12.0 - Math.PI / 2.0
+                val radius = if (point % 2 == 0) outer else inner
+                val x = cx + (kotlin.math.cos(angle) * radius).toFloat()
+                val y = cy + (kotlin.math.sin(angle) * radius).toFloat()
+                if (point == 0) ticket.moveTo(x, y) else ticket.lineTo(x, y)
+            }
+            ticket.close()
+            badgePaint.shader = android.graphics.LinearGradient(
+                0f, 0f, 0f, height.toFloat(),
+                Color.rgb(145, 215, 255), Color.rgb(33, 119, 232),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(ticket, badgePaint)
+            badgePaint.shader = null
+            badgePaint.color = Color.argb(85, 255, 255, 255)
+            canvas.drawOval(cx - size * .2f, cy - size * .31f, cx + size * .2f, cy - size * .16f, badgePaint)
+            canvas.drawLine(cx - size * .21f, cy, cx - size * .05f, cy + size * .16f, checkPaint)
+            canvas.drawLine(cx - size * .05f, cy + size * .16f, cx + size * .24f, cy - size * .18f, checkPaint)
         }
     }
 
@@ -352,53 +415,76 @@ class ProfileScreen(
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = context.getColor(com.nearnest.R.color.hb_deep_emerald)
             style = Paint.Style.STROKE
-            strokeWidth = resources.displayMetrics.density * 2.8f
+            strokeWidth = resources.displayMetrics.density * 3.2f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val scale = resources.displayMetrics.density
             canvas.save()
-            canvas.scale(width / (24f * scale), height / (24f * scale))
+            canvas.scale(width / 24f, height / 24f)
+            paint.style = Paint.Style.FILL
+            paint.shader = android.graphics.LinearGradient(
+                0f, 2f, 0f, 22f, Color.rgb(35, 145, 78), Color.rgb(6, 78, 39),
+                android.graphics.Shader.TileMode.CLAMP
+            )
             when (kind) {
                 Kind.PURCHASES -> {
-                    canvas.drawRoundRect(4f, 8f, 20f, 21f, 2f, 2f, paint)
-                    canvas.drawArc(8f, 3f, 16f, 12f, 180f, 180f, false, paint)
-                    canvas.drawLine(12f, 12f, 12f, 17f, paint)
+                    canvas.drawRoundRect(4f, 8f, 20f, 21f, 3f, 3f, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.color = Color.rgb(6, 78, 39)
+                    paint.strokeWidth = 2.4f
+                    canvas.drawArc(8f, 3f, 16f, 13f, 180f, 180f, false, paint)
+                    paint.style = Paint.Style.FILL
+                    paint.shader = null
+                    paint.color = Color.argb(90, 255, 255, 255)
+                    canvas.drawRoundRect(5f, 9f, 19f, 12f, 2f, 2f, paint)
                 }
                 Kind.SALES -> {
-                    val awning = Path().apply {
-                        moveTo(3f, 9f); lineTo(5f, 4f); lineTo(19f, 4f); lineTo(21f, 9f)
-                        lineTo(19f, 12f); lineTo(16f, 10f); lineTo(13f, 12f); lineTo(10f, 10f)
-                        lineTo(7f, 12f); close()
+                    val cart = Path().apply {
+                        moveTo(2f, 4f); lineTo(5f, 5f); lineTo(7f, 16f); lineTo(19f, 16f)
+                        lineTo(22f, 8f); lineTo(7f, 8f); lineTo(6f, 6f); lineTo(3f, 5f); close()
                     }
-                    canvas.drawPath(awning, paint)
-                    canvas.drawRect(5f, 12f, 19f, 21f, paint)
-                    canvas.drawRect(10f, 15f, 14f, 21f, paint)
+                    canvas.drawPath(cart, paint)
+                    paint.shader = null
+                    paint.color = Color.rgb(6, 78, 39)
+                    canvas.drawCircle(9f, 20f, 2f, paint)
+                    canvas.drawCircle(18f, 20f, 2f, paint)
+                    paint.color = Color.argb(100, 255, 255, 255)
+                    canvas.drawLine(8f, 10f, 19f, 10f, paint)
                 }
                 Kind.CONVERSATIONS -> {
                     val bubble = Path().apply {
-                        moveTo(4f, 4f); lineTo(20f, 4f); lineTo(20f, 17f); lineTo(12f, 17f)
-                        lineTo(7f, 21f); lineTo(7f, 17f); lineTo(4f, 17f); close()
+                        moveTo(5f, 4f); lineTo(19f, 4f); quadTo(21f, 4f, 21f, 6f)
+                        lineTo(21f, 15f); quadTo(21f, 17f, 19f, 17f); lineTo(11f, 17f)
+                        lineTo(6f, 21f); lineTo(7f, 16f); lineTo(5f, 16f); quadTo(3f, 16f, 3f, 14f)
+                        lineTo(3f, 6f); quadTo(3f, 4f, 5f, 4f); close()
                     }
                     canvas.drawPath(bubble, paint)
-                    canvas.drawLine(8f, 9f, 16f, 9f, paint)
-                    canvas.drawLine(8f, 13f, 14f, 13f, paint)
+                    paint.shader = null
+                    paint.color = Color.argb(145, 255, 255, 255)
+                    canvas.drawRoundRect(7f, 8f, 17f, 9.5f, 1f, 1f, paint)
+                    canvas.drawRoundRect(7f, 12f, 15f, 13.5f, 1f, 1f, paint)
                 }
                 Kind.RATING -> {
                     val star = Path()
                     for (point in 0 until 10) {
                         val angle = Math.PI * point / 5.0 - Math.PI / 2.0
-                        val radius = if (point % 2 == 0) 9.5f else 4.2f
+                        val radius = if (point % 2 == 0) 10f else 4.5f
                         val x = 12f + (kotlin.math.cos(angle) * radius).toFloat()
                         val y = 12f + (kotlin.math.sin(angle) * radius).toFloat()
                         if (point == 0) star.moveTo(x, y) else star.lineTo(x, y)
                     }
                     star.close()
                     canvas.drawPath(star, paint)
+                    paint.shader = null
+                    paint.color = Color.argb(100, 255, 255, 255)
+                    canvas.drawPath(Path().apply {
+                        moveTo(12f, 3f); lineTo(13.5f, 10f); lineTo(19f, 10f); lineTo(13.5f, 12f); close()
+                    }, paint)
                 }
             }
+            paint.shader = null
             canvas.restore()
         }
     }
