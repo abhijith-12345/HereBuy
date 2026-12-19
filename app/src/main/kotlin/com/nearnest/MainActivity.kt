@@ -7,23 +7,8 @@ import android.app.Activity
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Canvas
-import android.graphics.LinearGradient
-import android.graphics.Movie
-import android.graphics.ImageDecoder
-import android.graphics.Paint
-import android.graphics.PixelFormat
-import android.graphics.RadialGradient
-import android.graphics.Shader
-import android.graphics.drawable.AnimatedImageDrawable
-import android.graphics.drawable.Animatable2
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Build
-import android.os.SystemClock
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -47,9 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** Coordinates app startup, authentication, lifecycle, and navigation back handling. */
 
@@ -57,8 +40,7 @@ class MainActivity : Activity() {
     private val mainScope: CoroutineScope = MainScope()
     private var homeScreen: HomeScreen? = null
     private var startupOverlay: View? = null
-    private var startupAnimationStarted = CompletableDeferred<Long>()
-    private var startupAnimationFinished = CompletableDeferred<Unit>()
+    private val startupAnimationFinished = CompletableDeferred<Unit>()
     private var hasStarted = false
     private var hasResumed = false
     private var pendingSavedState: Bundle? = null
@@ -85,22 +67,29 @@ class MainActivity : Activity() {
             return
         }
 
-        val startupStartedAt = SystemClock.elapsedRealtime()
-        showStartupLoading()
+        val overlay = StartupVideoView(this) { startupAnimationFinished.complete(Unit) }
+        val startupContent = FrameLayout(this).apply {
+            addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        }
+        applyLightSystemBars()
+        window.navigationBarColor = getColor(R.color.hb_background)
+        startupOverlay = overlay
+        setContentView(startupContent)
         mainScope.launch(Dispatchers.Main) {
             val authRepository = AuthRepository(this@MainActivity)
             if (!authRepository.hasSession()) {
-                keepStartupVisible(startupStartedAt)
+                startupAnimationFinished.await()
                 showWelcomeScreen()
                 return@launch
             }
             try {
                 val user = authRepository.fetchCurrentUser()
                 showHomeScreen(user, keepStartupLoading = true)
-                keepStartupVisible(startupStartedAt)
+                startupAnimationFinished.await()
                 hideStartupLoading()
+                prepareProductNotifications()
             } catch (error: Exception) {
-                keepStartupVisible(startupStartedAt)
+                startupAnimationFinished.await()
                 if (error is ApiException && error.statusCode == 401) {
                     authRepository.signOut()
                     showAuthScreen("Your session expired. Please sign in again.")
@@ -115,117 +104,21 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Lets the two-second startup animation finish before transitioning. */
-    private suspend fun keepStartupVisible(startedAt: Long) {
-        val animationStartedAt = withTimeoutOrNull(20_000L) { startupAnimationStarted.await() } ?: startedAt
-        val remaining = 2_000L - (SystemClock.elapsedRealtime() - animationStartedAt)
-        if (remaining > 0) delay(remaining)
-        withTimeoutOrNull(1_000L) { startupAnimationFinished.await() }
-    }
-
-    /** Shows the HereBuy startup animation on the mint brand gradient. */
-    private fun showStartupLoading() {
-        applyLightSystemBars()
-        startupAnimationStarted = CompletableDeferred()
-        startupAnimationFinished = CompletableDeferred()
-        val animation = StartupAnimationView(
-            activity = this,
-            onAnimationStarted = { animationStartedAt ->
-                startupAnimationStarted.complete(animationStartedAt)
-            },
-            onAnimationFinished = { startupAnimationFinished.complete(Unit) }
-        )
-        val overlay = FrameLayout(this).apply {
-            background = WelcomeBackgroundDrawable(resources)
-            addView(animation, FrameLayout.LayoutParams(-1, -1))
-        }
-        startupOverlay = overlay
-        setContentView(overlay)
-    }
-
-    /** Holds the finished brand animation and presents the welcome actions. */
     private fun showWelcomeScreen() {
+        val intro = startupOverlay
+        val container = intro?.parent as? FrameLayout
         startupOverlay = null
         applyLightSystemBars()
-
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(24), dp(4), dp(24), dp(24))
+        window.navigationBarColor = getColor(R.color.hb_surface_secondary)
+        val welcome = com.nearnest.ui.auth.WelcomeScreen(this, ::showSignupScreen) { showAuthScreen() }
+        if (intro != null && container != null && com.nearnest.ui.auth.welcomeMotionEnabled(this)) {
+            container.addView(welcome, 0, FrameLayout.LayoutParams(-1, -1))
+            intro.animate().alpha(0f).setDuration(190).withEndAction { container.removeView(intro) }.start()
+            welcome.reveal()
+        } else {
+            setContentView(welcome)
         }
-        content.addView(android.widget.ImageView(this).apply {
-            setImageResource(R.drawable.startup_poster)
-            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-            contentDescription = "HereBuy house logo"
-        }, LinearLayout.LayoutParams(-1, 0, 5f))
-        content.addView(TextView(this).apply {
-            text = "Neighbourhood\nMarketplace"
-            textSize = 21f
-            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_heading))
-            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
-            this.gravity = Gravity.CENTER
-            includeFontPadding = false
-            setLineSpacing(0f, 1.02f)
-        }, LinearLayout.LayoutParams(-1, -2))
-        content.addView(TextView(this).apply {
-            text = "Buy • Sell • Connect\nNearby"
-            textSize = 13f
-            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_text_secondary))
-            this.gravity = Gravity.CENTER
-            includeFontPadding = false
-            setLineSpacing(dp(2).toFloat(), 1f)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        content.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1.5f))
-
-        content.addView(welcomeButton("Get Started", this@MainActivity.getColor(com.nearnest.R.color.hb_primary_dark)) {
-            showSignupScreen()
-        }, LinearLayout.LayoutParams(-1, dp(50)))
-        content.addView(welcomeButton("Sign In", this@MainActivity.getColor(com.nearnest.R.color.hb_primary_dark)) {
-            showAuthScreen()
-        }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(10) })
-
-        val root = FrameLayout(this).apply {
-            background = WelcomeBackgroundDrawable(resources)
-            addView(content, FrameLayout.LayoutParams(-1, -1))
-            addWelcomeSparkle("✦", Gravity.TOP or Gravity.START, dp(20), dp(150))
-            addWelcomeSparkle("✦", Gravity.TOP or Gravity.END, dp(22), dp(205))
-            addWelcomeSparkle("✧", Gravity.TOP or Gravity.END, dp(28), dp(142))
-        }
-        setContentView(root)
     }
-
-    private fun FrameLayout.addWelcomeSparkle(symbol: String, gravity: Int, marginX: Int, marginY: Int) {
-        addView(TextView(this@MainActivity).apply {
-            text = symbol
-            textSize = 18f
-            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_secondary_sage))
-            alpha = 0.52f
-            this.gravity = Gravity.CENTER
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, FrameLayout.LayoutParams(dp(28), dp(28), gravity).apply {
-            if (gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK == Gravity.END) {
-                rightMargin = marginX
-            } else {
-                leftMargin = marginX
-            }
-            topMargin = marginY
-        })
-    }
-
-    private fun welcomeButton(label: String, color: Int, onClick: () -> Unit) =
-        android.widget.Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 14f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setTextColor(this@MainActivity.getColor(com.nearnest.R.color.hb_text_on_primary))
-            background = GradientDrawable().apply {
-                setColor(color)
-                cornerRadius = dp(24).toFloat()
-            }
-            stateListAnimator = null
-            setOnClickListener { onClick() }
-        }
 
     private fun applyLightSystemBars() {
         window.statusBarColor = this@MainActivity.getColor(com.nearnest.R.color.hb_screen_background)
@@ -237,39 +130,7 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = flags
     }
 
-    /** Muted emerald welcome surface. */
-    private class WelcomeBackgroundDrawable(private val paletteResources: android.content.res.Resources) : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        override fun draw(canvas: Canvas) {
-            val bounds = bounds
-            if (bounds.isEmpty) return
-            paint.shader = LinearGradient(
-                0f, bounds.top.toFloat(), 0f, bounds.bottom.toFloat(),
-                intArrayOf(paletteResources.getColor(com.nearnest.R.color.hb_gradient_header_start, null),
-                    paletteResources.getColor(com.nearnest.R.color.hb_gradient_header_end, null)),
-                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(bounds, paint)
-            paint.shader = RadialGradient(
-                bounds.left + bounds.width() * 0.51f,
-                bounds.top + bounds.height() * 0.37f,
-                bounds.width() * 0.92f,
-                intArrayOf(paletteResources.getColor(com.nearnest.R.color.hb_welcome_glow, null), paletteResources.getColor(com.nearnest.R.color.hb_welcome_glow_fade, null), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.48f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(bounds, paint)
-            paint.shader = null
-        }
-
-        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
-        @Deprecated("Deprecated in Android")
-        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-    }
-
-    /** Removes the startup layer after the initial API and home-screen setup have had time to run. */
+    /** Reveals the signed-in home screen once playback and startup setup are complete. */
     private fun hideStartupLoading() {
         val overlay = startupOverlay ?: return
         (overlay.parent as? ViewGroup)?.removeView(overlay)
@@ -278,101 +139,6 @@ class MainActivity : Activity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
-    /** Loads the full-resolution animation away from the UI thread and draws it edge-to-edge. */
-    private class StartupAnimationView(
-        activity: Activity,
-        private val onAnimationStarted: (Long) -> Unit,
-        private val onAnimationFinished: () -> Unit
-    ) : View(activity) {
-        private val mainHandler = Handler(Looper.getMainLooper())
-        @Volatile private var animatedImage: AnimatedImageDrawable? = null
-        @Volatile private var fallbackMovie: Movie? = null
-        private var movieStartedAt = 0L
-        private var movieFinishedNotified = false
-
-        init {
-            Thread({
-                val animated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    runCatching {
-                        ImageDecoder.decodeDrawable(
-                            ImageDecoder.createSource(activity.resources, R.raw.startup_animation_hd)
-                        ) as? AnimatedImageDrawable
-                    }.getOrNull()
-                } else null
-
-                if (animated != null) {
-                    mainHandler.post {
-                        animated.repeatCount = 0
-                        animated.callback = this
-                        animated.registerAnimationCallback(object : Animatable2.AnimationCallback() {
-                            override fun onAnimationEnd(drawable: Drawable) {
-                                onAnimationFinished()
-                            }
-                        })
-                        animatedImage = animated
-                        animated.start()
-                        onAnimationStarted(SystemClock.elapsedRealtime())
-                        invalidate()
-                    }
-                } else {
-                    val movie = runCatching {
-                        activity.resources.openRawResource(R.raw.startup_animation).use {
-                            Movie.decodeStream(it)
-                        }
-                    }.getOrNull()
-                    mainHandler.post {
-                        fallbackMovie = movie
-                        movieStartedAt = SystemClock.uptimeMillis()
-                        onAnimationStarted(SystemClock.elapsedRealtime())
-                        if (movie == null) onAnimationFinished()
-                        invalidate()
-                    }
-                }
-            }, "HereBuy-startup-image-decoder").apply {
-                isDaemon = true
-                start()
-            }
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val animated = animatedImage
-            if (animated != null) {
-                drawFit(canvas, animated.intrinsicWidth, animated.intrinsicHeight) { animated.draw(canvas) }
-                return
-            }
-
-            val movie = fallbackMovie ?: return
-            val duration = movie.duration().coerceAtLeast(1)
-            val elapsed = (SystemClock.uptimeMillis() - movieStartedAt).coerceAtLeast(0)
-            movie.setTime(elapsed.coerceAtMost((duration - 1).toLong()).toInt())
-            drawFit(canvas, movie.width(), movie.height()) { movie.draw(canvas, 0f, 0f) }
-            if (elapsed < duration) {
-                postInvalidateOnAnimation()
-            } else if (!movieFinishedNotified) {
-                movieFinishedNotified = true
-                onAnimationFinished()
-            }
-        }
-
-        private inline fun drawFit(canvas: Canvas, imageWidth: Int, imageHeight: Int, draw: () -> Unit) {
-            if (imageWidth <= 0 || imageHeight <= 0 || width <= 0 || height <= 0) return
-            val scale = minOf(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
-            val left = (width - imageWidth * scale) / 2f
-            val top = (height - imageHeight * scale) / 2f
-            canvas.save()
-            canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
-            canvas.translate(left, top)
-            canvas.scale(scale, scale)
-            draw()
-            canvas.restore()
-        }
-
-        override fun invalidateDrawable(drawable: Drawable) {
-            invalidate()
-        }
-    }
 
     /** Displays the sign-in screen and optional authentication message. */
     private fun showAuthScreen(message: String? = null) {
@@ -468,14 +234,9 @@ class MainActivity : Activity() {
         })
         homeScreen = screen
         val homeView = screen.createView(pendingSavedState)
-        if (keepStartupLoading) {
-            val container = FrameLayout(this)
-            container.addView(homeView, FrameLayout.LayoutParams(-1, -1))
-            startupOverlay?.let { overlay ->
-                (overlay.parent as? ViewGroup)?.removeView(overlay)
-                container.addView(overlay, FrameLayout.LayoutParams(-1, -1))
-            }
-            setContentView(container)
+        val startupContainer = if (keepStartupLoading) startupOverlay?.parent as? FrameLayout else null
+        if (startupContainer != null) {
+            startupContainer.addView(homeView, 0, FrameLayout.LayoutParams(-1, -1))
         } else {
             startupOverlay = null
             setContentView(homeView)
@@ -487,7 +248,7 @@ class MainActivity : Activity() {
         }
         if (hasStarted) screen.onStart()
         if (hasResumed) screen.onResume()
-        prepareProductNotifications()
+        if (!keepStartupLoading) prepareProductNotifications()
     }
 
     /** Routes notification taps to the referenced chat, including while the app is already open. */

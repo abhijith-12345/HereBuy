@@ -1,67 +1,370 @@
-# HereBuy Local First Chat: Implementation and Verification
+# HereBuy — Emerald Liquid Cinematic Launch Animation
 
-## Outcome
+Use Blender MCP to create, render and integrate a premium two-second 3D opening animation for the HereBuy Android application.
 
-The Android chat now stores its usable history on device in an account scoped SQLCipher Room database. The API retains encrypted message and attachment payloads for offline delivery, then erases each payload after the recipient acknowledges durable local storage. Marketplace offers, reservations, pickup data, inventory, and transaction records remain server authoritative.
+Replace the existing unsatisfactory launch animation completely.
 
-This is a tested implementation, not a production readiness signoff. The device test APK was blocked by the phone's USB install restriction, and existing operational and synchronization gaps are listed below.
+## 1. Creative concept
 
-## Previous architecture
+Animation name: Emerald Liquid.
 
-- Android already used Tink HPKE for message encryption and ECDSA signatures, plus authenticated REST calls. The redesign preserves those mechanisms.
-- Encrypted drafts and a retry outbox existed, along with a small encrypted history cache. They did not provide a complete queryable message store.
-- Backend `chat_messages` and `chat_attachments` rows held both participant ciphertexts indefinitely. Delivery and read cursors were separate rows.
-- The app polls the REST API. It does not have a persistent WebSocket or a WorkManager based chat sync path.
-- Marketplace structured records are separate from ordinary chat envelopes and remain authoritative on the backend.
+Create a cinematic brand reveal in which floating emerald liquid droplets merge into a single fluid mass, transform into the existing HereBuy house-and-leaf emblem, and solidify into a premium satin-finished 3D logo.
 
-## New local data model and encryption
+The animation must feel professionally art-directed, elegant, modern and visually satisfying.
 
-Room stores `LocalChatConversation`, `LocalChatMessage`, `LocalChatAttachment`, `LocalPendingOutgoing`, `LocalChatDraft`, and `LocalChatSyncMetadata`. Composite account scoped keys, foreign keys, uniqueness constraints, and conversation/time indexes protect relationships and common reads. DAO flows drive the open conversation timeline, and local SQL search checks saved message payloads without sending text to the server.
+Use Blender MCP to perform the actual scene creation, modelling, material setup, animation and rendering.
 
-Each account has a separate database file named with a SHA 256 account identifier. SQLCipher encrypts the database. The app generates a random 32 byte database key; an AES GCM key in Android Keystore wraps it before its encoded value is stored in the private chat preferences. Key and database errors propagate; there is no destructive database reset fallback. Database, chat files, and private chat preferences are excluded from Android cloud backup and device transfer.
+Do not simply generate a description or placeholder animation.
 
-Received and sent images are stored as AES GCM encrypted app private files under `noBackupFilesDir`; Room holds their file references and metadata. Attachment bytes are not stored in Room. The existing encrypted outbox remains for retry and draft recovery and is mirrored into Room.
+## 2. Inspect existing assets
 
-## Message, attachment, and migration lifecycle
+Before creating the scene:
 
-1. The sender creates a stable message ID and commits the outgoing message locally before the send request. The existing signed HPKE envelope is then sent to the authenticated relay; retries are idempotent.
-2. The recipient verifies the sender identity and signature, decrypts the envelope, commits trusted messages to Room, and only then sends the durable storage acknowledgement.
-3. The relay marks only the acknowledged IDs delivered and clears their ciphertext fields. Its public delivery cursor advances only across a contiguous acknowledged prefix, so a newly synced page does not imply older unsynced messages were delivered.
-4. Images have separate acknowledgements. The recipient downloads, decrypts, encrypts under the local file key, commits the file and Room reference, then acknowledges the image.
-5. A crash before the local message transaction leaves the relay payload available for redelivery. A 30 day configurable retention sweep erases undelivered message or attachment payloads on startup and every 30 seconds, preserving receipt and retry metadata. Expired messages are not marked delivered; a generic failure push is attempted for the sender.
+- Locate the existing HereBuy logo and wordmark assets.
+- Inspect the current Android launch animation and playback implementation.
+- Identify the existing launch background and destination screen.
+- Preserve the original logo proportions, silhouette, typography and brand identity.
+- Use an existing SVG or vector asset for geometry generation where available.
+- If only raster artwork exists, reconstruct its silhouette accurately.
 
-New backend payloads use `CHAT_RELAY_RETENTION_DAYS` (default `30`). `CHAT_RELAY_PURGE_ENABLED=false` pauses post acknowledgement payload erasure as a deployment rollback control. It does not restore payloads already erased. Additive backend schema changes preserve existing rows. Legacy message rows have no expiry deadline until they are downloaded and acknowledged; they are not bulk expired or deleted. Historical pages migrate while a conversation is open, page by page, with each Room commit preceding its acknowledgements. An interrupted migration resumes on a later open.
+Do not redesign the HereBuy logo.
 
-## Security and product limits
+## 3. Visual direction
 
-- Tink HPKE and ECDSA are unchanged. Normal messages remain end to end encrypted because the backend has no recipient private key. This is not a ratcheting protocol: the existing long lived participant keys do not provide Signal style forward secrecy.
-- A user explicitly long presses a received message and confirms before its text and selected attachment IDs are submitted as report evidence. The complete conversation and image bytes are not uploaded. Evidence is stored as readable text in the report row after submission. There is no moderator dashboard or assignment workflow yet, so report operations still need an assigned backend operator and retention policy.
-- Chat history is device local. Reinstalling, clearing app data, losing the phone, or invalidating its Android Keystore key can make that history unrecoverable. There is no chat backup, device transfer, or multi device history sync. The app does not silently delete local chat databases on account switch or sign out.
-- Chat sync and legacy history migration remain foreground driven; outgoing retries resume on app activity and polling. No WorkManager job was added. On a long offline interval, new server messages and authoritative marketplace updates require the app to reconnect.
-- Message search uses local SQL text matching; no large history benchmark or full text index was added. Backend attachment ciphertext remains in SQL text columns, so storage growth still needs capacity measurement.
-- The earlier audit report recorded a block enforcement bypass through marketplace mutations on an existing conversation. This redesign did not change offer or pickup authorization policy; that finding remains to be fixed and verified.
-- No production database was accessed or modified. The schema migration is additive and old relay payloads are preserved until an explicit local acknowledgement.
+Use a premium CGI product-animation aesthetic.
 
-## Files changed
+The composition should contain:
 
-- Android: `app/build.gradle.kts`, root `build.gradle.kts`; `ChatLocalDatabase.kt` (new), `ChatCryptoManager.kt`, `ChatModels.kt`, `ChatRepository.kt`, `ChatScreen.kt`; Android backup rule XML files; `ChatLocalDatabaseTest.kt` (new instrumented tests).
-- Backend: `config.py`, `database.py`, `main.py`, `models.py`, `push_notifications.py`, `routers/chat.py`, `schemas.py`; `chat_retention.py` (new); `tests/test_chat.py`.
-- This completion report is new. The earlier `CHAT_AUDIT_REPORT.md` was left intact.
+- Three floating emerald liquid droplets.
+- One smoothly merging fluid mass.
+- A continuous liquid-to-logo transformation.
+- A satin ceramic final emblem.
+- The existing HereBuy wordmark.
+- Soft studio lighting.
+- A clean, minimally textured background.
+- Subtle contact shadows and reflections.
 
-## Verification
+Avoid:
 
-| Check | Result |
-|---|---|
-| Complete backend unittest suite | **PASS — 88 tests**. Includes chat lifecycle, crash redelivery, migration, explicit evidence, retention, receipt ordering, and marketplace/transaction regressions. |
-| Android JVM unit tests | **PASS — 39 tests across 6 suites**. |
-| Android instrumented test compilation | **PASS**. SQLCipher/account isolation and Keystore key tests compile into the test APK. |
-| Android instrumented test execution | **SKIPPED at user direction** after the device rejected installation of `com.nearnest.test` with `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`; no on-device persistence result is claimed. |
-| Debug APK | **PASS** — [app-debug.apk](build-isolated/docs/app/outputs/apk/debug/app-debug.apk), 70,827,424 bytes; SHA-256 `D42157D132CC4D1FF5CB2DBB65ECF7255DDCBEDACA638842CCF5737730691FF9`. |
-| Device install and launch | **PASS** on attached Android 16 device. `am start -W` returned `Status: ok`, `LaunchState: COLD`, and `Complete`. This is a launch smoke check, not a full chat UI or offline workflow test. |
-| Diff whitespace check | **PASS** — `git diff --check`. |
+- Cartoonish bouncing.
+- Slime-like stretching.
+- Random particle explosions.
+- Water splashes.
+- Excessive metallic reflections.
+- Neon lighting.
+- Camera shaking.
+- Abrupt object replacement.
+- Generic logo spinning.
+- Excessive motion blur.
 
-No visual accessibility review, network-offline UI walkthrough, live FCM test, production database migration rehearsal, or comparative performance benchmark was performed.
+## 4. Brand palette
 
-## Pending before release
+Use the current Vibrant Emerald design system:
 
-Add a reviewer workflow and evidence retention policy, enforce block state across every existing conversation marketplace and pickup mutation, implement reliable background sync, exercise SQLCipher and chat UI flows after the phone permits the instrumentation package, and decide device recovery and multi device policy. Measure DB growth, attachment SQL capacity, and chat open/search costs at representative history sizes.
+- Primary emerald: #008F50
+- Deep emerald: #005C36
+- Vibrant accent: #16B364
+- Liquid reflection tint: #8AF2BC
+- Background: #F2F8F4
+- White: #FFFFFF
+- Dark typography: #102C20
+
+The liquid must look rich and saturated, not pale pastel green.
+
+The final logo must match the application's existing branding.
+
+## 5. Blender scene organization
+
+Create organized collections:
+
+- BRAND_ASSETS
+- LIQUID_DROPLETS
+- FLUID_MORPH
+- FINAL_LOGO
+- WORDMARK
+- LIGHTING
+- CAMERA
+- BACKGROUND
+
+Use meaningful object names, material names, animation actions and timeline markers.
+
+Keep the project editable and reusable.
+
+Avoid destructive modelling operations where possible.
+
+## 6. Liquid modelling and transformation
+
+Use a controlled procedural fluid-like transformation rather than relying entirely on an unpredictable physical liquid simulation.
+
+Preferred techniques:
+
+- Metaballs for the initial droplet fusion.
+- Geometry Nodes for controlled surface blending.
+- Signed distance field or volume-based mesh blending where practical.
+- Smooth remeshing and surface reconstruction.
+- Shape keys for topology-compatible deformation stages.
+- Animated displacement for subtle liquid ripples.
+
+Choose the most reliable combination supported by the installed Blender version.
+
+The initial droplets should have natural organic shapes and realistic surface tension.
+
+During fusion:
+
+- Droplets must stretch slightly towards each other.
+- Their surfaces must connect smoothly.
+- Visible intersections and disconnected seams must disappear.
+- The merged surface should briefly oscillate before stabilizing.
+
+For the logo transformation:
+
+- Construct the target logo geometry first.
+- Preserve the recognizable roof, house, doorway, window and leaf details from the original logo.
+- Create a continuous transformation towards the target silhouette.
+- Use controlled mesh deformation or volume blending.
+- Maintain consistent material and lighting throughout.
+- Avoid an obvious crossfade between unrelated objects.
+- Prevent geometry flickering and sudden topology artifacts.
+
+The final logo should have clean bevels, smooth normals and accurate proportions.
+
+If a full Mantaflow simulation is unnecessarily expensive or produces unreliable results, use art-directed procedural deformation instead.
+
+## 7. Animation timeline
+
+Set the frame rate to 60 FPS.
+
+Set the frame range to 1–120.
+
+Total rendered duration: exactly 2 seconds.
+
+### Phase A — Emerald origin
+
+Frames 1–18
+Duration: 0.00–0.30 seconds
+
+- Begin with a clean studio background.
+- Three emerald droplets appear near the central composition.
+- Use different droplet sizes.
+- Animate them moving towards a common centre.
+- Apply subtle organic deformation during movement.
+- Introduce soft reflections and realistic liquid highlights.
+- Avoid abrupt visibility changes.
+
+### Phase B — Liquid fusion
+
+Frames 19–39
+Duration: 0.30–0.65 seconds
+
+- Merge the three droplets into a single organic liquid mass.
+- Animate natural surface tension between approaching droplets.
+- Create a brief, controlled surface ripple after fusion.
+- Allow the merged mass to stabilize.
+- Maintain a premium, slow-looking motion despite the short duration.
+
+### Phase C — Logo formation
+
+Frames 40–69
+Duration: 0.65–1.15 seconds
+
+- Begin stretching the merged liquid into the existing HereBuy logo silhouette.
+- Form the house body.
+- Extend the roof naturally from the upper liquid surface.
+- Form the doorway and window details.
+- Grow the leaf from the roof area.
+- Gradually reduce surface turbulence.
+- Ensure the transformation remains visually continuous.
+
+The viewer should clearly see the liquid becoming the logo.
+
+### Phase D — Solidification
+
+Frames 70–93
+Duration: 1.15–1.55 seconds
+
+- Finish the transition into the final emblem.
+- Gradually increase material roughness.
+- Reduce liquid-like surface displacement.
+- Stabilize the final geometry.
+- Transition from glossy liquid to satin ceramic.
+- Animate a subtle studio-light highlight across the emblem.
+- Introduce a small controlled camera adjustment if beneficial.
+
+Do not use artificial sparkles or lens flares.
+
+### Phase E — Brand reveal
+
+Frames 94–120
+Duration: 1.55–2.00 seconds
+
+- Reveal the existing HereBuy wordmark beneath the emblem.
+- Use a subtle upward translation and opacity transition.
+- Complete the wordmark reveal by approximately frame 105.
+- Hold the finished composition until frame 120.
+- Keep the final frame stable.
+- Ensure the final background matches the application's destination screen.
+
+Do not fade the entire composition to black.
+
+## 8. Material configuration
+
+Create a Principled BSDF material named Emerald_Liquid.
+
+Suggested starting values:
+
+- Base color: #008F50
+- Metallic: 0.0–0.15
+- Roughness: 0.10–0.16
+- IOR: approximately 1.45
+- Transmission Weight: 0.0–0.10
+- Coat Weight: 0.35–0.50
+- Coat Roughness: 0.08–0.15
+
+Use soft reflections to create a convincing liquid surface.
+
+Create a final material named Emerald_Satin.
+
+Suggested starting values:
+
+- Base color: existing logo emerald colors
+- Metallic: 0.0–0.08
+- Roughness: 0.28–0.38
+- IOR: approximately 1.45
+- Transmission Weight: 0.0
+- Coat Weight: 0.10–0.20
+
+Animate the relevant shader parameters during solidification.
+
+These values are starting points. Refine them visually using test renders.
+
+Do not make the liquid resemble chrome or transparent glass.
+
+## 9. Lighting
+
+Create a professional studio lighting setup.
+
+Use:
+
+- Large soft area light from the upper left.
+- Secondary fill light from the right.
+- Soft rim light behind the emblem.
+- Neutral environment lighting.
+- Subtle ambient shadows.
+
+Use broad light sources to produce smooth highlights across the liquid.
+
+Avoid harsh shadows, overexposure and excessive reflections.
+
+Maintain consistent lighting during the transformation.
+
+## 10. Camera and composition
+
+Use a portrait 9:16 composition.
+
+- Keep the animation centred horizontally.
+- Use an orthographic or long-focal-length perspective camera.
+- Maintain a premium product-photography appearance.
+- Use minimal camera movement.
+- Keep the emblem and wordmark inside the mobile-safe region.
+- Avoid extreme close-ups.
+- Preserve sufficient negative space.
+
+The final emblem and wordmark should occupy approximately 35–45% of the screen width, adjusted according to the original logo proportions.
+
+Ensure the animation looks correct on modern Android devices with taller display ratios.
+
+## 11. Motion quality
+
+Use carefully controlled animation curves.
+
+- Smooth acceleration and deceleration.
+- Continuous fluid deformation.
+- Minimal overshoot.
+- No abrupt stopping.
+- No unnecessary bounce.
+- No visible frame discontinuities.
+- Stable final composition.
+
+Prioritize visual continuity over physically accurate fluid simulation.
+
+Inspect the complete animation at normal playback speed and frame by frame.
+
+## 12. Rendering configuration
+
+Master render:
+
+- Resolution: 1080 × 1920
+- Aspect ratio: 9:16
+- Frame rate: 60 FPS
+- Frames: 1–120
+- Duration: exactly 2 seconds
+- Audio: none
+
+Prefer Blender Eevee for efficient rendering.
+
+If Eevee cannot achieve satisfactory material quality, evaluate Cycles with GPU acceleration and denoising.
+
+Use appropriate anti-aliasing, reflection settings and shadow quality for the installed Blender version.
+
+Render test frames at:
+
+- Frame 10
+- Frame 30
+- Frame 55
+- Frame 80
+- Frame 105
+- Frame 120
+
+Review the test renders before rendering the complete animation.
+
+Use appropriate color management to preserve the application's emerald brand colors.
+
+## 13. Export deliverables
+
+Create:
+
+- herebuy_emerald_liquid.blend
+- herebuy_emerald_liquid_master.mp4
+- herebuy_emerald_liquid_mobile.mp4
+- herebuy_emerald_liquid_poster.png
+- herebuy_emerald_liquid_final.png
+- herebuy_emerald_liquid_storyboard.png
+
+Retain the rendered PNG image sequence until the final video is verified.
+
+# Mandatory Rendering Quality Update
+
+Update the Emerald Liquid launch animation rendering and export requirements.
+
+Both the master render and the final Android mobile asset must use native Full HD portrait resolution.
+
+- Resolution: 1080 × 1920.
+- Frame rate: 60 FPS.
+- Duration: exactly 2 seconds.
+- Total frames: 120.
+- Render scale: 100%.
+- Codec: H.264 High Profile.
+- Pixel format: yuv420p.
+- Encoding quality: CRF 16–18.
+- Audio: none.
+
+Do not downscale to 720p or upscale a lower-resolution render to 1080p.
+
+Prioritize visual quality over aggressive file compression. A mobile asset size of approximately 2–5 MB is acceptable, but do not enforce a strict size limit at the expense of visual quality.
+
+Preserve sharp logo edges, smooth liquid reflections, material details, gradients and typography.
+
+Avoid compression artifacts, color banding, pixelation and excessive motion blur.
+
+During Android playback:
+
+- Preserve the original video aspect ratio.
+- Never stretch the animation.
+- Match the surrounding background on taller displays.
+- Prevent unintended cropping of the logo and wordmark.
+- Avoid unnecessary runtime downsampling.
+- Maintain smooth 60 FPS playback on supported devices.
+
+Verify the final exported video using FFprobe before integrating it into the application.
+
+All other Emerald Liquid animation requirements remain unchanged.

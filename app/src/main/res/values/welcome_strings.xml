@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hb_welcome_brand" translatable="false">HereBuy</string>
+    <string name="hb_welcome_subtitle">Neighbourhood Marketplace</string>
+    <string name="hb_welcome_buy">Buy</string>
+    <string name="hb_welcome_buy_description">Find nearby items</string>
+    <string name="hb_welcome_sell">Sell</string>
+    <string name="hb_welcome_sell_description">List your products</string>
+    <string name="hb_welcome_connect">Connect</string>
+    <string name="hb_welcome_connect_description">With neighbours</string>
+    <string name="hb_welcome_start">Get Started</string>
+    <string name="hb_welcome_sign_in">Sign In</string>
+</resources>

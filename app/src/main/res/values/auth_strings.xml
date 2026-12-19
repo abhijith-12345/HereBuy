@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hb_auth_welcome_back">Welcome Back</string>
+    <string name="hb_auth_description">Sign in to find good things close to home.</string>
+    <string name="hb_auth_identifier">Phone number or email</string>
+    <string name="hb_auth_password">Password</string>
+    <string name="hb_auth_show_password">Show password</string>
+    <string name="hb_auth_hide_password">Hide password</string>
+    <string name="hb_auth_forgot_password">Forgot password?</string>
+    <string name="hb_auth_reset_unavailable">Password reset is not available yet.</string>
+    <string name="hb_auth_signing_in">Signing in…</string>
+    <string name="hb_auth_continue_with">or continue with</string>
+    <string name="hb_auth_continue_provider">Continue with %1$s</string>
+    <string name="hb_auth_provider_unavailable">%1$s sign-in is not configured yet.</string>
+    <string name="hb_auth_create_account_prompt">New to HereBuy?</string>
+    <string name="hb_auth_create_account">Create account</string>
+</resources>

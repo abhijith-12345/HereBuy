@@ -1,0 +1,15 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="hb_welcome_max_width">560dp</dimen>
+    <dimen name="hb_welcome_action_margin">24dp</dimen>
+    <dimen name="hb_welcome_action_height">56dp</dimen>
+    <dimen name="hb_welcome_action_radius">28dp</dimen>
+    <dimen name="hb_welcome_action_gap">12dp</dimen>
+    <dimen name="hb_welcome_feature_icon">44dp</dimen>
+    <dimen name="hb_welcome_brand_height">132dp</dimen>
+    <dimen name="hb_welcome_top_gap">14dp</dimen>
+    <dimen name="hb_welcome_hero_gap">10dp</dimen>
+    <dimen name="hb_welcome_features_gap">8dp</dimen>
+    <dimen name="hb_welcome_actions_top_gap">20dp</dimen>
+    <dimen name="hb_welcome_bottom_gap">0dp</dimen>
+</resources>
